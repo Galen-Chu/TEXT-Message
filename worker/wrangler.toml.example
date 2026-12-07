@@ -1,7 +1,13 @@
-# text-message-worker:平台代發後端(Cloudflare Workers + KV)
-# 部署步驟與 secrets 設定見 docs/BACKEND.md;本檔需在部署前:
-#   1. 建立 KV namespace 並將 id 填入下方 QUEUE
+# text-message-worker:平台代發後端(Cloudflare Workers + KV)——**範本檔**
+#
+# 這份是 repo 裡的範本(同 .env.example 慣例,2026-12-08 改制)。真正被 wrangler 讀的是
+# 同目錄下的 wrangler.toml,它已列入 .gitignore、不受 git checkout/reset 影響。
+#
+# 部署前:
+#   0. cp wrangler.toml.example wrangler.toml   ← 全新 clone 必做
+#   1. 建立 KV namespace 並將 id 填入下方 QUEUE(已有 namespace:npx wrangler kv namespace list)
 #   2. 確認 FRONTEND_URL 指向你的前端網址(含路徑)
+# 完整步驟與 secrets 設定見 docs/BACKEND.md §2(此慣例的由來見 §2.2)。
 
 name = "text-message-worker"
 main = "src/index.ts"

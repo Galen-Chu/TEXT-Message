@@ -22,6 +22,8 @@
 ✘ [ERROR] KV namespace 'REPLACE_WITH_YOUR_KV_NAMESPACE_ID' is not valid. [code: 10042]
 ```
 
-原因=本機 `worker/wrangler.toml` 被 git 操作還原成 repo 裡的**佔位符**(§2.2 刻意讓真實 KV namespace id 只存在本機未提交檔案,代價就是任何 `git checkout`/`reset` 都會清掉它,而 `git status` 乾淨正是症狀)。修法:`npx wrangler kv namespace list` 查回 id(title `QUEUE`)→ 填回本機 `wrangler.toml` → 重新部署;**填回後勿 `git add` 該檔**。
+原因=本機 `worker/wrangler.toml` 被 git 操作還原成 repo 裡的**佔位符**(§2.2 刻意讓真實 KV namespace id 只存在本機未提交檔案,代價就是任何 `git checkout`/`reset` 都會清掉它,而 `git status` 乾淨正是症狀)。修法:`npx wrangler kv namespace list` 查回 id(title `QUEUE`)→ 填回本機 `wrangler.toml` → 重新部署。
+
+**事後改制(同日,維護者拍板)**:慣例改為 **`worker/wrangler.toml.example` 範本(追蹤)+ `worker/wrangler.toml` 實檔(`.gitignore`)**,同 `.env.example` 那一套——git 操作再也碰不到實檔,此故障模式消失;全新 clone 需先 `cp wrangler.toml.example wrangler.toml`。詳見 `BACKEND.md` §2.2。
 
 症狀辨識:線上 worker 的新路由回 `not_found`、`/health` 卻正常 → 腳本是舊版本,不是路由寫錯。驗證部署成不成功**看線上探針,不看指令看起來跑完了沒有**。

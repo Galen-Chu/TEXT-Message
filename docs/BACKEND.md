@@ -30,9 +30,10 @@ npx wrangler login
 # 2) 建立 KV namespace,記下回傳的 id
 npx wrangler kv namespace create QUEUE
 
-# 3) 編輯 worker/wrangler.toml:
+# 3) 準備設定檔(repo 只有範本,實檔在 .gitignore 裡——見 §2.2):
+cp worker/wrangler.toml.example worker/wrangler.toml
+#    然後編輯 worker/wrangler.toml:
 #    - 把 QUEUE 的 id 換成上一步的值(已有 namespace 可用 `npx wrangler kv namespace list` 查回)
-#      ※ repo 裡這一欄永遠是佔位符,git 操作會把本機填的值還原回去 → 見 §2.2 的失敗模式
 #    - FRONTEND_URL 指向你的前端完整網址(含路徑)
 
 # 4) 設定三個 secrets(啟用 FB 粉專串接另加兩個,見 §7)
@@ -58,11 +59,20 @@ cd worker && npx wrangler deploy
 
 > 前端手冊 `docs/SETUP.md` 開頭「前置:Cloudflare API token」為同流程簡版,供只需部署後端的人快速查閱。
 
-### 2.2 KV namespace id:repo 佔位符、真實 id 僅本機(慣例)
+### 2.2 KV namespace id:`wrangler.toml.example` 範本 + 本機實檔(2026-12-08 改制)
 
-`worker/wrangler.toml` 在 repo 中**保持佔位符 `REPLACE_WITH_YOUR_KV_NAMESPACE_ID`**;維護者的真實 namespace id 只存在**本機未提交的 wrangler.toml**,部署以本機檔案為準。因此 commit 時勿 `git add -A`,以指定檔案清單排除該檔。自架者以 §2 步驟 2 建立自己的 namespace 後,同樣只需改本機檔案——namespace id 非機密,此慣例是為了讓 repo 範本對自架者永遠是「待填」狀態。
+**現行慣例**(與 `.env.example` / `.env` 同一套):
 
-**此慣例的代價與唯一失敗模式(2026-12-08 實際踩到,第 9 次部署)**:真實 id 只活在未提交檔案裡,所以**任何 `git checkout` / `git reset` / 重新 clone 都會把它還原成佔位符**,而 `git status` 顯示乾淨正是這個狀態的指紋(不是「一切正常」)。此時 `wrangler deploy` 會失敗,但**輸出長得很像成功**——`Total Upload`、bindings 列表、`env.QUEUE (REPLACE_WITH_...)` 都照印,錯誤只在最後一行:
+| 檔案 | git | 內容 |
+| --- | --- | --- |
+| `worker/wrangler.toml.example` | **追蹤** | 範本,KV id 為佔位符 `REPLACE_WITH_YOUR_KV_NAMESPACE_ID` |
+| `worker/wrangler.toml` | **`.gitignore`** | wrangler 實際讀的檔案,填真實 namespace id |
+
+全新 clone(或自架者)**部署前先 `cp wrangler.toml.example wrangler.toml`** 再填自己的 id;已有 namespace 可用 `npx wrangler kv namespace list` 查回(title `QUEUE`)。namespace id **非機密**,此慣例不是為了保密,而是為了讓 repo 範本對自架者永遠是「待填」狀態——若 repo 直接寫入維護者的真實 id,自架者會拿到一個指向別人帳號、看起來卻很正常的值,失敗訊息比佔位符難懂得多。沒有任何自動化流程讀這個檔(CI、`npm run build`、worker 型別檢查都不碰),只有手動 `wrangler deploy` 會讀。
+
+**改制原因(2026-12-08,第 9 次部署實際踩到)**:舊慣例是「repo 追蹤 `wrangler.toml` 並保持佔位符、真實 id 只存在本機已修改但不提交的同一個檔案」,代價是**任何 `git checkout` / `git reset` 都會把本機填的 id 還原成佔位符**,而 `git status` 顯示乾淨正是這個狀態的指紋(不是「一切正常」)。改為 gitignore 實檔後,git 操作再也碰不到它,這個故障模式消失。
+
+下面這段故障描述**保留作為辨識參考**(自架者忘記步驟 0、或拿到的實檔仍是佔位符時,症狀一模一樣):`wrangler deploy` 會失敗,但**輸出長得很像成功**——`Total Upload`、bindings 列表、`env.QUEUE (REPLACE_WITH_...)` 都照印,錯誤只在最後一行:
 
 ```
 ✘ [ERROR] A request to the Cloudflare API (/accounts/<id>/workers/scripts/text-message-worker/versions) failed.
@@ -70,7 +80,7 @@ cd worker && npx wrangler deploy
 ```
 
 - **症狀辨識**:線上 worker 的新路由回 `not_found`、`/health` 卻一切正常 → 部署的是舊版本腳本,不是路由寫錯。**驗部署成敗一律看線上探針,不看指令有沒有跑完**(錯誤訊息裡有 account id,容易誤判成「部署到別的帳號」——`wrangler.toml` 沒有 `account_id`,確實有這個可能,但先排除本項)。
-- **修法**:`npx wrangler kv namespace list` 查回 id(title 為 `QUEUE`)→ 填回本機 `wrangler.toml` → 重新部署 → **別 `git add` 該檔**。
+- **修法**:`npx wrangler kv namespace list` 查回 id(title 為 `QUEUE`)→ 填進本機 `worker/wrangler.toml`(沒有這個檔就先從 `.example` 複製一份)→ 重新部署。
 - 部署成功的樣子:最後會印 `Uploaded` / `Deployed ... triggers` / 網址 / `Current Version ID`。
 
 ## 3. 本機開發與驗收
