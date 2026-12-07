@@ -10,7 +10,7 @@ function seedEmptyDrafts(): void {
 import { useAppStore } from './useAppStore';
 import { generatePlatformVariants, suggestHashtagsFor } from '../services/gemini/variants';
 import { generateJournalPost, rewriteWithGemini } from '../services/gemini/rewrite';
-import { checkThreadsStatus, libraryLoad, librarySave, scheduleThreadsPost } from '../services/backend/client';
+import { checkThreadsStatus, libraryLoad, librarySave, listThreadsQueue, scheduleThreadsPost } from '../services/backend/client';
 import { encryptLibraryBlob } from '../services/library/crypto';
 import { buildLibraryPayload } from '../services/library/payload';
 import { noteFileName } from '../services/notes/vaultMarkdown';
@@ -1687,5 +1687,75 @@ describe('useAppStore:管線 A(diary-ai 本機日記來源,2026-11-25)', () => {
     expect(result.current.autoPipeline.usedJournalDates).toEqual(['2026-11-19']);
     expect(result.current.autoPipeline.queuedThrough).toBe(tomorrowISO()); // 只排到明天
     expect(result.current.toastMessage).toContain('已排 1 天');
+  });
+});
+
+describe('useAppStore:雲端佇列回填發文趨勢(風險 9,2026-12-07)', () => {
+  const doneItem = {
+    id: 'q1',
+    platform: 'threads',
+    text: '自動發的貼文\n第二行',
+    publishAt: new Date(2026, 11, 1, 9, 0).getTime(),
+    status: 'done' as const,
+    attempts: 1,
+    postId: 'p1',
+  };
+
+  it('載入佇列後 done 項目補進 publishedHistory;pending 不記、重複載入不重複', async () => {
+    vi.mocked(checkThreadsStatus).mockResolvedValue({ ok: true, data: { connected: true } });
+    vi.mocked(listThreadsQueue).mockResolvedValue({
+      ok: true,
+      data: {
+        items: [
+          doneItem,
+          { id: 'q2', platform: 'threads', text: '還沒發', publishAt: Date.now() + 86_400_000, status: 'pending', attempts: 0 },
+        ],
+      },
+    });
+    const { result } = renderHook(() => useAppStore());
+    await act(async () => {}); // 掛載的狀態查詢 settle
+    expect(result.current.publishedHistory).toHaveLength(0);
+
+    await act(async () => {
+      await result.current.threadsProxy.loadQueue();
+    });
+    expect(result.current.publishedHistory.map((p) => p.id)).toEqual(['q-q1']);
+    expect(result.current.publishedHistory[0].title).toBe('自動發的貼文');
+    expect(result.current.publishedHistory[0].platform).toBe('threads');
+    expect(result.current.publishedHistory[0].date).toBe('2026-12-01');
+    // 回填是真實記錄 → 立刻落地(不是只存在記憶體)
+    expect((readStore().publishedHistory as unknown[])).toHaveLength(1);
+
+    // 冪等:再讀一次同一批佇列不會記第二筆
+    await act(async () => {
+      await result.current.threadsProxy.loadQueue();
+    });
+    expect(result.current.publishedHistory).toHaveLength(1);
+  });
+
+  it('人工已標記過的同一篇不重複(同平台+同日+同內文)', async () => {
+    vi.mocked(checkThreadsStatus).mockResolvedValue({ ok: true, data: { connected: true } });
+    vi.mocked(listThreadsQueue).mockResolvedValue({ ok: true, data: { items: [doneItem] } });
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        publishedHistory: [
+          {
+            id: 'hp-manual',
+            platform: 'threads',
+            title: '自動發的貼文',
+            content: '自動發的貼文\n第二行',
+            date: '2026-12-01',
+            time: '09:05',
+          },
+        ],
+      }),
+    );
+    const { result } = renderHook(() => useAppStore());
+    await act(async () => {});
+    await act(async () => {
+      await result.current.threadsProxy.loadQueue();
+    });
+    expect(result.current.publishedHistory.map((p) => p.id)).toEqual(['hp-manual']);
   });
 });

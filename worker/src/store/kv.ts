@@ -3,7 +3,7 @@
  * 佇列值不加密(內容僅為排程貼文文字——依資料邊界紅線,後端只收這類內容);
  * token 一律 AES-GCM 加密後落地。
  */
-import type { KvLike } from '../config';
+import { QUEUE_TERMINAL_TTL_SECONDS, type KvLike } from '../config';
 import { aesDecrypt, aesEncrypt } from './crypto';
 import type { FacebookToken } from '../facebook/oauth';
 import type { LinkedInToken } from '../linkedin/oauth';
@@ -122,8 +122,19 @@ export async function loadLinkedInToken(
   }
 }
 
+/**
+ * 寫入佇列項目。**終局狀態(done/failed/cancelled)帶 `expirationTtl`**(風險 8,2026-12-07):
+ * 已完成的項目只有「前端回填發文趨勢」一個用途,保留期過後留著只是讓 cron 每小時多讀一輪。
+ * pending 刻意不設 TTL——排程可以排到很久以後,TTL 會把還沒發的項目清掉。
+ */
 export async function saveQueueItem(kv: KvLike, item: QueueItem): Promise<void> {
-  await kv.put(`queue:${item.installId}:${item.id}`, JSON.stringify(item));
+  const key = `queue:${item.installId}:${item.id}`;
+  const value = JSON.stringify(item);
+  if (item.status === 'pending') {
+    await kv.put(key, value);
+    return;
+  }
+  await kv.put(key, value, { expirationTtl: QUEUE_TERMINAL_TTL_SECONDS });
 }
 
 export async function loadQueueItem(

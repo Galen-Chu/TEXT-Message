@@ -17,11 +17,19 @@
  *   POST /api/schedule          {installId, text, publishAt, platform?} → 加入排程佇列(platform 預設 threads)
  *   GET  /api/queue?install=<id>                            → 檢視佇列
  *   POST /api/queue/cancel      {installId, itemId}          → 取消排程
- * cron(每分鐘):掃描到期項目並依 platform 代發,失敗指數退避重試(上限 3 次)。
+ * cron(每小時整點,見 wrangler.toml):掃描到期項目並依 platform 代發,失敗指數退避重試(上限 3 次)。
  */
 import type { Env } from './config';
-import { facebookSystemUserMode } from './config';
-import { isDue, applyFailure, applySuccess, QUEUE_PREFIX, type QueueItem } from './queue/due';
+import { facebookSystemUserMode, QUEUE_TERMINAL_TTL_SECONDS } from './config';
+import {
+  isDue,
+  isStale,
+  applyFailure,
+  applySuccess,
+  queueKey,
+  QUEUE_PREFIX,
+  type QueueItem,
+} from './queue/due';
 import { hmacHex } from './store/crypto';
 import {
   listQueueItems,
@@ -461,7 +469,7 @@ export default {
     return json({ error: 'not_found' }, 404, cors);
   },
 
-  /** cron(每分鐘):掃描到期項目依 platform 代發;單項失敗不影響其他項目。 */
+  /** cron(每小時整點):掃描到期項目依 platform 代發;單項失敗不影響其他項目。末尾清掃過期舊項目。 */
   async scheduled(_event: ScheduledEventLike, env: Env): Promise<void> {
     const now = Date.now();
     const items = await listQueueItems(env.QUEUE, QUEUE_PREFIX);
@@ -545,6 +553,18 @@ export default {
         await saveQueueItem(env.QUEUE, applySuccess(item, outcome.id));
       } catch (err) {
         await saveQueueItem(env.QUEUE, applyFailure(item, String(err), now));
+      }
+    }
+
+    // 舊項目清掃(風險 8,2026-12-07):TTL 上線前寫入的終局項目沒有 expirationTtl,
+    // 不掃就永遠留在 KV 裡被每小時讀一輪。新寫入的項目由 TTL 自行過期,不會走到這裡。
+    const ttlMs = QUEUE_TERMINAL_TTL_SECONDS * 1000;
+    for (const item of items) {
+      if (!isStale(item, now, ttlMs)) continue;
+      try {
+        await env.QUEUE.delete(queueKey(item.installId, item.id));
+      } catch {
+        // 單筆清掃失敗不影響發佈主流程,下個整點再試
       }
     }
   },

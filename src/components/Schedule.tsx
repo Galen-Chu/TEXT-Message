@@ -608,7 +608,7 @@ export default function Schedule({ store }: { store: AppStore }) {
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
-              marginBottom: 12,
+              marginBottom: 4,
             }}
           >
             <div className="t-sec-title">
@@ -622,6 +622,10 @@ export default function Schedule({ store }: { store: AppStore }) {
             >
               {proxy.queueLoading ? '載入中…' : BACKEND_COPY.queueRefresh}
             </button>
+          </div>
+          {/* 保留期的誠實標示(風險 8/9):項目會消失不是 bug,且那也是回填趨勢的時間窗 */}
+          <div className="t-micro" style={{ color: 'var(--text-faint)', marginBottom: 12 }}>
+            {BACKEND_COPY.queueRetentionNote}
           </div>
           {proxy.queue.length === 0 && (
             <div className="t-sub" style={{ padding: '16px 0', textAlign: 'center' }}>

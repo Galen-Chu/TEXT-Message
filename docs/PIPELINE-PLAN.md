@@ -206,8 +206,8 @@ autoPipeline: {
 5. **Gemini 配額與失敗**:批次生成 N 天 = N 次呼叫,且**與媒管庫共用同一份 key 配額**(L3)。生成中途失敗 → 已成功的照排、失敗的跳過並回報「排了 X/N 天」,不整批回滾(半成品比全無好,且佇列本身可改)。沿用既有降級迴圈與 `stopAi`(AbortController)讓使用者可中止。
 6. **Drive 每次開站要重連**:§3.5,紅線的必然結果,文案要誠實。
 7. **token 壽命**:長效 token 刷新發生在 cron 發佈前(`needsRefresh`)。每日都有發佈 → 會持續刷新;但**管線乾掉超過 token 壽命就會失效、需重新連接**。
-8. **KV 累積(現有技術債,管線會放大)**:`listQueueItems` 會把所有 `queue:*`(含 done)讀出來。每日一筆跑一年 = 365 筆,每次 cron 讀 365 次 × 24 = 約 8.7k 讀/日(免費 10 萬/日內,但只增不減)。**建議與管線一併處理**:done/failed/cancelled 加 `expirationTtl`(如 30 天)。
-9. **`publishedHistory` 會失真**(容易被忽略):雲端佇列發出去的貼文,前端目前靠使用者手動「標記已發佈」才會進 `publishedHistory`。自動管線跑起來後沒人去標記 → **「發文趨勢」面板會變空殼**。需要從 `/api/queue` 的 `done` 項目回填,或至少在趨勢面板誠實標示。
+8. **KV 累積(現有技術債,管線會放大)**:`listQueueItems` 會把所有 `queue:*`(含 done)讀出來。每日一筆跑一年 = 365 筆,每次 cron 讀 365 次 × 24 = 約 8.7k 讀/日(免費 10 萬/日內,但只增不減)。**建議與管線一併處理**:done/failed/cancelled 加 `expirationTtl`(如 30 天)。**→ P3b 已處理(2026-12-07,30 天;待 `wrangler deploy`)**
+9. **`publishedHistory` 會失真**(容易被忽略):雲端佇列發出去的貼文,前端目前靠使用者手動「標記已發佈」才會進 `publishedHistory`。自動管線跑起來後沒人去標記 → **「發文趨勢」面板會變空殼**。需要從 `/api/queue` 的 `done` 項目回填,或至少在趨勢面板誠實標示。**→ P3a 已處理(2026-12-07):回填+誠實標示兩者都做**
 10. **cron 精度 ±60 分**:每小時整點批次(KV list 額度約束,2026-09-08 定案,勿改回每分鐘)。台灣 UTC+8 是整小時偏移,09:00 會準點;半小時時區(如印度 +5:30)會延到下個整點 → UI 要誠實寫「約」。
 
 ## 6. 分期
@@ -217,7 +217,7 @@ autoPipeline: {
 | P0 | 本評估 + D1–D6 拍板 | — |
 | P1 | **管線骨架**(架構 1):`autoPipeline` 資料與 schema v2、`buildDailyPlan`/`needsTopUp`、冪等比對、補糧動作、低水位提醒、排程頁「自動管線已排到 X/X」、Dashboard「明天要發什麼」、預設關閉。來源先接**文庫範本輪替**(不依賴 Drive/AI,好測好驗) | 否 |
 | P2 | **日誌來源**(D2 主體):`parseJournal`/`pickJournalEntries`、日誌 Doc 選擇、Gemini 批次生成(沿用 `getDriveStyleSampleTexts` 風格參照)、日期工具按鈕、§3.4 的三項誠實標示 | 否 |
-| P3 | 風險 8、9 收尾:done 項目 TTL + 回填 `publishedHistory` | 是(TTL) |
+| P3 ✅ | 風險 8、9 收尾:done 項目 TTL + 回填 `publishedHistory`(2026-12-07 完成,見下方實作記錄) | 是(TTL) |
 | P4(選) | 架構 2:worker rule+pool 無人值守;FB/LinkedIn 共用 | 是 |
 | P5(選) | 發佈前 `threads_publishing_limit` 預檢與用量顯示 | 是 |
 
@@ -226,6 +226,13 @@ P1/P2 刻意分開:P1 跑得起來才有東西可以驗冪等與時區,P2 再換
 **2026-10-24 追記(來源擴充已規劃,屬 DIARY-PLAN P2 非本表分期)**:寫日記功能上線後(`docs/DIARY-PLAN.md` D3),管線將增第三源 `'diary-ai'`「本機日記」——條目**依日期分組合併**成與 `parseJournal` 產出同構的形狀後直接餵既有 `pickJournalEntries`,D6 選料與排程機制**零改動**;最大實質利多=**免 Drive 重連**(§3.5 的摩擦在日記路徑不存在)。`usedJournalDates` 與 Drive 日誌共用;明確不做日記原文逐字排程,紅線零修訂。
 
 **2026-11-25 實作記錄(diary-ai 上線,規劃照 10-24 追記落地)**:①純函式 `src/services/diary/pipelineSource.ts`(`diaryToJournalEntries`:同日多筆 body 依 createdAt 以空行串接、標題取第一個非空、心情去重以「、」合併——合併慣例同 `parseJournal`;sections 不進素材)+7 測;②`pickJournalEntries` 改泛型 `<T extends JournalEntry>`——選料邏輯零改動,日記來源多帶的 mood 經選料不掉;③`topUpPipeline` 重構:journal-ai 與 diary-ai 共用 `fillFromAiSource`「生成→逐日排程」迴圈(journal-ai 行為不變:quota 半成品照排、成功才記 `usedJournalDates`、游標推進到實際排到的最後一天),diary-ai 硬前置僅 Gemini key+有日記條目,素材全用過=回 0 誠實停止;**風格參照 best-effort(2026-11-25 維護者拍板「Drive 連線成敗都照生成,排程成功率優先」)**——未連線時 `getDriveStyleSampleTexts` toast 後回 `[]`,無風格照生成;④`source` 聯集四處同步(types.ts/utils/pipeline.ts/payload.ts PIPELINE_SOURCES/isValidAutoPipeline),備份投影接受 diary-ai;⑤管線卡第三 chip「本機日記 + AI 生成」+資訊塊(篇數/同日合併/免 Drive/風格視當下連線/明天起預算)——卡在 `backendEnabled` 內,demo build 不出現、E2E 不覆蓋(實機驗收);⑥store 3 測(補糧帶 moodHint 與新→舊順序/前置不符三態/quota 半成品)+ pipelineSource 7 測 + payload 1 案例=466 測。worker 零改動、紅線零修訂(日記不進 worker——進佇列的只有生成後的貼文成品)。
+
+**2026-12-07 實作記錄(P3 完成,風險 8+9 收尾)**:兩塊刻意分開——**P3a 前端回填(零部署)**+**P3b worker TTL(需 `wrangler deploy`)**,但兩者有一條耦合必須一起看:**保留期就是回填的時間窗**。
+
+- **P3b(worker,風險 8)**:`QUEUE_TERMINAL_TTL_SECONDS = 30 天`(`worker/src/config.ts`);TTL 只加在 **`saveQueueItem` 一處**——終局狀態(done/failed/cancelled)帶 `expirationTtl`、pending 刻意不帶(排程可排到很久以後,TTL 會把還沒發的清掉),如此自動涵蓋所有寫入路徑(`applySuccess`/`applyFailure`/`/api/queue/cancel`)不必逐處記得;另加 `isStale(item, now, ttlMs)`(`queue/due.ts`)+ `scheduled()` 末尾清掃迴圈,**專門處理 TTL 上線前就存在的舊鍵**(那些鍵沒有 TTL,不掃就永遠留著被每小時讀一輪),單筆 delete 失敗不影響發佈主流程。順手修正兩處過期註解(「cron(每分鐘)」→每小時,09-08 就改了)。6 測(`due.test.ts` 3:pending 永不過期/三種終局狀態/保留期內留著+邊界;`kv.test.ts` 3:pending 無 TTL/三種終局皆 30 天/TTL 不影響讀回值,配 `recordingKv()` 記下每次 put 的 opts)。
+- **P3a(前端,風險 9)**:`src/services/backend/publishedBackfill.ts` 純函式 `backfillFromQueue(existing, items)`——**前端零新增請求、worker 零改動**:`/api/queue` 回傳的項目本來就帶 `status`/`text`/`publishAt`,載入佇列時把 done 項目補成 `SocialPost`。三個刻意設計:①**id 決定性**(`q-<itemId>`)→ 每次開站重讀佇列算出同一個 id,據此去重即冪等;②**再比一次內容**(`platform+date+trimmed content`)→ 人工「標記已發佈」記過的同一篇 id 不同碰不到第一層,不比會雙計;③**時間用 `publishAt`(預定時間)不是實際發佈時間**——`QueueItem` 沒有「完成時刻」欄位,改了要動 worker 資料形狀,而 cron 精度本來就 ±60 分(風險 10)、趨勢按天聚合,小時誤差不影響任何結論。接線在 `useAppStore` 一個 effect(watch `threadsProxy.queue`),**無新項目時回原陣列參照**——否則每次載入佇列都產生新陣列,持久化與 30 秒自動同步會被白白觸發。11 測 + store 2 測(含「拿掉 effect 即紅」「拿掉內容去重即紅」兩次 mutation 驗證)。
+- **誠實標示兩處**:趨勢面板(僅 `BACKEND_ENABLED`)「雲端佇列自動發佈的貼文會在開站讀取佇列時自動補進來;佇列只保留 30 天,超過一個月完全沒開站的那段補不回來」、雲端佇列卡「已發佈/失敗/取消的項目保留 30 天後自動清除;清除前會自動補進發文趨勢」。`TRENDS_COPY.note` 同步補「雲端佇列已發佈」。**保留期選 30 天不只為省 KV**:放長只是多幾十筆讀(代價極小),放短會讓回填窗口變窄,30 天 = 要整整一個月不開站才會漏。
+- 485 測(+19)/對比度 32 項/字體稽核/建置/E2E 14 全綠。**本批動了 `worker/`** → 需維護者 `wrangler deploy` 並在 `DEPLOYS.md` 記一列;該次部署會**一併帶上 2026-10-14 的 Threads 留言唯讀代讀**(至今未部署),故同時要在 Meta App 加 `threads_read_replies` 並重新連接 Threads 一次。TTL 只對**部署後新寫入**的項目生效,既有舊項目靠 cron 清掃補上。
 
 ## 7. 決議紀錄(D1–D6,2026-10-14 維護者拍板)
 

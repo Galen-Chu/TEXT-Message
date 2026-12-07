@@ -55,6 +55,7 @@ import { diaryToJournalEntries } from '../services/diary/pipelineSource';
 import type { DiaryJournalEntry } from '../services/diary/pipelineSource';
 import { BACKEND_API_BASE, BACKEND_ENABLED } from '../services/backend/config';
 import { libraryLoad, librarySave } from '../services/backend/client';
+import { backfillFromQueue } from '../services/backend/publishedBackfill';
 import {
   loadDiaryExportState,
   saveDiaryExportState,
@@ -1577,6 +1578,19 @@ export function useAppStore() {
     // 僅掛載一次;topUp 內部閉包讀掛載當下的設定(補糧後的變更下次掛載/手動補糧生效)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 雲端佇列 → 發文趨勢回填(PIPELINE-PLAN §5 風險 9,2026-12-07):
+  // cron 代發的貼文沒有人去按「標記已發佈」,不回填的話 publishedHistory 收不到任何自動發的文,
+  // 發文趨勢面板會變空殼(明明每天都在發)。每次佇列載入後比對一次即可——
+  // 回填 id 是決定性的 `q-<itemId>`,重複讀取同一批佇列不會記第二筆(見 publishedBackfill.ts)。
+  useEffect(() => {
+    if (!BACKEND_ENABLED || !threadsProxy.queue.length) return;
+    setPublishedHistory((list) => {
+      const add = backfillFromQueue(list, threadsProxy.queue);
+      // 沒有新項目就回原本的參照——否則每次載入佇列都產生新陣列,持久化與自動同步會被白白觸發
+      return add.length ? [...add, ...list] : list;
+    });
+  }, [threadsProxy.queue]);
   // localStorage 另鍵(text-message:library-code)啟用自動同步——金鑰仍每次衍生,風險面不變。
   const pendingRestoreRef = useRef<LibraryPayload | null>(null);
 

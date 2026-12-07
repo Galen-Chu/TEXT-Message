@@ -4,6 +4,7 @@ import {
   applySuccess,
   backoffDelayMs,
   isDue,
+  isStale,
   parseQueueItem,
   parseQueueKey,
   queueKey,
@@ -85,5 +86,28 @@ describe('退避與狀態轉移', () => {
     expect(done.status).toBe('done');
     expect(done.postId).toBe('post-1');
     expect(done.nextAttemptAt).toBeUndefined();
+  });
+
+  describe('isStale(風險 8 舊項目清掃)', () => {
+    const TTL = 30 * 24 * 60 * 60 * 1000;
+
+    it('pending 永不過期——排到很久以後的項目不能被清掉', () => {
+      const old = item({ status: 'pending', publishAt: NOW - 10 * TTL });
+      expect(isStale(old, NOW, TTL)).toBe(false);
+    });
+
+    it('終局狀態過了保留期即可清除(done/failed/cancelled 同規)', () => {
+      for (const status of ['done', 'failed', 'cancelled'] as const) {
+        const it0 = item({ status, publishAt: NOW - TTL - 1 });
+        expect(isStale(it0, NOW, TTL)).toBe(true);
+      }
+    });
+
+    it('保留期內的終局項目留著(前端回填發文趨勢的時間窗)', () => {
+      const recent = item({ status: 'done', publishAt: NOW - TTL + 60_000 });
+      expect(isStale(recent, NOW, TTL)).toBe(false);
+      // 邊界:剛好滿保留期即算過期
+      expect(isStale(item({ status: 'done', publishAt: NOW - TTL }), NOW, TTL)).toBe(true);
+    });
   });
 });

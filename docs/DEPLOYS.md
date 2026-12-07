@@ -14,3 +14,8 @@
 | 6 | 2026-10-05 | 文庫雲端備份(`/api/library/save|load`) | `33f7bc6` | 部署後探針驗證 `invalid_code_id` 回應 |
 | 7 | 2026-10-08 | LinkedIn 串接(`/auth/linkedin/*`、`/api/linkedin/status|publish`、schedule platform=linkedin) | `711b17c` | secrets:`LINKEDIN_CLIENT_ID`/`LINKEDIN_CLIENT_SECRET`;`/health` 回 `linkedinConfigured:true` |
 | 8 | 2026-10-08 | LinkedIn scope 修正(openid+profile+w_member_social——openid 須搭配其他 OIDC scope) | `3cc473f` | 二次 Bummer 後修正,重部署即連接成功、發文驗收通過 |
+
+**待部署(第 9 列,維護者 `wrangler deploy` 後補記)**:一次部署帶兩批累積的 worker 變更——
+
+1. **Threads 留言唯讀代讀**(2026-10-14,Notify 二期):`threads/interactions.ts` + `GET /api/threads/interactions`(不寫 KV、`Cache-Control: no-store`),OAuth scope 增 `threads_read_replies`。→ 部署後還要 ①Meta App 加 `threads_read_replies` ②**重新連接 Threads 一次**(scope 在授權當下固定,既有 token 不會自動取得新權限),否則卡片顯示「需要重新連接」。
+2. **佇列終局項目 30 天 TTL**(2026-12-07,PIPELINE-PLAN P3b 風險 8):`saveQueueItem` 對 done/failed/cancelled 加 `expirationTtl`,`scheduled()` 末尾清掃 TTL 上線前的舊鍵。→ 無 secret、無 `wrangler.toml` 變更;TTL 只對部署後新寫入的項目生效,舊項目靠清掃迴圈處理。部署後可在 `/api/queue` 觀察舊的 done 項目是否逐步消失。

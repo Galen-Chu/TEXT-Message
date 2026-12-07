@@ -100,3 +100,12 @@ export const MAX_BACKOFF_MS = 15 * 60_000;
 
 /** 長效 token(60 天)到期前刷新的提前量。 */
 export const TOKEN_REFRESH_LEAD_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * 終局佇列項目(done/failed/cancelled)的保留期(PIPELINE-PLAN §5 風險 8,P3 2026-12-07)。
+ * 動機:`listQueueItems` 會把所有 `queue:*` 讀出來(含已完成),cron 每小時跑一次 →
+ * 每日一篇跑一年 = 365 筆 × 24 = 約 8.7k 讀/日且只增不減。保留期一到由 KV 自行過期。
+ * **保留期同時是前端回填 `publishedHistory` 的時間窗**(done 項目消失後就補不回發文趨勢),
+ * 故不宜太短——30 天 = 一個月不開站才會漏;放長只是多幾十筆 KV 讀,代價極小。
+ */
+export const QUEUE_TERMINAL_TTL_SECONDS = 30 * 24 * 60 * 60;

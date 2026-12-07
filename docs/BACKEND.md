@@ -8,7 +8,7 @@
 
 - 只接收**排程貼文內容**(文字、預定時間)與平台 token(AES-GCM 加密後存 KV、可隨時 revoke)
 - **絕不接收** emails、Gemini API key 或其他前端資料
-- 排程佇列存在 KV(`queue:<installId>:<itemId>`),token 存 `token:threads:<installId>`(加密、90 天 TTL)
+- 排程佇列存在 KV(`queue:<installId>:<itemId>`;pending 無 TTL,**done/failed/cancelled 30 天 TTL**——`QUEUE_TERMINAL_TTL_SECONDS`,2026-12-07 PIPELINE-PLAN P3),token 存 `token:threads:<installId>`(加密、90 天 TTL)
 - **唯讀代讀(2026-10-14 新增,紅線修訂)**:worker 得以代管之 token 呼叫平台的**唯讀** API 取得互動資料(目前僅 Threads 留言,見 §10),**回應直接轉傳前端、不落地儲存**——不寫 KV、不記 log、`Cache-Control: no-store`。所以後端「存的東西」沒有變:仍只有加密 token 與排程佇列
 - 文庫雲端備份另有零知識邊界(§9):worker 只存密文,連同步碼原文都不經手
 

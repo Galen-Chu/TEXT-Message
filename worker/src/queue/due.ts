@@ -84,6 +84,16 @@ export function applyFailure(item: QueueItem, error: string, now: number): Queue
   };
 }
 
+/**
+ * 終局項目(done/failed/cancelled)是否已過保留期 → 可直接清除(風險 8)。
+ * 新寫入的終局項目由 KV `expirationTtl` 自行過期;本函式是給 **TTL 上線前就存在的舊項目**
+ * 用的清掃判準(那些鍵沒有 TTL,不掃就永遠留著)。pending 永不視為過期。
+ */
+export function isStale(item: QueueItem, now: number, ttlMs: number): boolean {
+  if (item.status === 'pending') return false;
+  return item.publishAt + ttlMs <= now;
+}
+
 export function applySuccess(item: QueueItem, postId: string): QueueItem {
   return { ...item, status: 'done', postId, lastError: undefined, nextAttemptAt: undefined };
 }

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { PLATFORM_LIST, PLATFORM_META, TRENDS_COPY } from '../constants';
+import { BACKEND_ENABLED } from '../services/backend/config';
 import type { SocialPost } from '../types';
 import { buildTrendSummary, TRENDS_THRESHOLD } from '../utils/trends';
 
@@ -165,9 +166,15 @@ export default function TrendsPanel({
           })}
         </div>
       </div>
-      <div className="t-meta" style={{ marginBottom: 14 }}>
+      <div className="t-meta" style={{ marginBottom: BACKEND_ENABLED ? 4 : 14 }}>
         {TRENDS_COPY.note} · {TRENDS_COPY.totalLabel(summary.total)}
       </div>
+      {/* 風險 9 回填的誠實標示:未設後端沒有雲端佇列,講了只會讓人困惑 */}
+      {BACKEND_ENABLED && (
+        <div className="t-micro" style={{ color: 'var(--text-faint)', marginBottom: 14 }}>
+          {TRENDS_COPY.backfillNote}
+        </div>
+      )}
 
       <div className="trends-grid" style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
         <div style={{ flex: 1, minWidth: 240 }}>

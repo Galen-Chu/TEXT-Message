@@ -470,9 +470,12 @@ export const LIBRARY_COPY = {
 /** 發文趨勢(文管庫深化第三期)的使用者文案;資料僅計真實記錄。 */
 export const TRENDS_COPY = {
   title: '📈 發文趨勢',
-  note: '僅計真實記錄(標記已發佈/YouTube 上傳),不含示範資料',
+  note: '僅計真實記錄(標記已發佈/YouTube 上傳/雲端佇列已發佈),不含示範資料',
   accumulating: (n: number, threshold: number) =>
     `累積發文記錄中(${n}/${threshold})——在排程頁「標記已發佈」後,這裡會出現你的發文趨勢`,
+  /** 風險 9 回填的誠實標示(僅 BACKEND_ENABLED 顯示):時間窗 = worker 終局項目保留期 30 天。 */
+  backfillNote:
+    '雲端佇列自動發佈的貼文會在開站讀取佇列時自動補進來;佇列只保留 30 天,超過一個月完全沒開站的那段補不回來',
   period30: '近 30 天',
   period90: '近 90 天',
   platformCountsTitle: '各平台發文數',
@@ -511,6 +514,9 @@ export const BACKEND_COPY = {
   scheduledToast: '已加入雲端佇列,後端會在排定時間自動發佈(本地同步建立排程)',
   queueTitle: '☁️ 雲端發佈佇列',
   queueEmpty: '雲端佇列沒有項目',
+  /** 風險 8/9 的誠實標示(2026-12-07):終局項目的保留期同時是回填發文趨勢的時間窗。 */
+  queueRetentionNote:
+    '已發佈/失敗/取消的項目保留 30 天後自動清除;清除前會自動補進發文趨勢',
   queueRefresh: '重新載入',
   queueCancel: '取消',
   cancelledToast: '已取消雲端排程',
