@@ -31,7 +31,8 @@ npx wrangler login
 npx wrangler kv namespace create QUEUE
 
 # 3) 編輯 worker/wrangler.toml:
-#    - 把 QUEUE 的 id 換成上一步的值
+#    - 把 QUEUE 的 id 換成上一步的值(已有 namespace 可用 `npx wrangler kv namespace list` 查回)
+#      ※ repo 裡這一欄永遠是佔位符,git 操作會把本機填的值還原回去 → 見 §2.2 的失敗模式
 #    - FRONTEND_URL 指向你的前端完整網址(含路徑)
 
 # 4) 設定三個 secrets(啟用 FB 粉專串接另加兩個,見 §7)
@@ -60,6 +61,17 @@ cd worker && npx wrangler deploy
 ### 2.2 KV namespace id:repo 佔位符、真實 id 僅本機(慣例)
 
 `worker/wrangler.toml` 在 repo 中**保持佔位符 `REPLACE_WITH_YOUR_KV_NAMESPACE_ID`**;維護者的真實 namespace id 只存在**本機未提交的 wrangler.toml**,部署以本機檔案為準。因此 commit 時勿 `git add -A`,以指定檔案清單排除該檔。自架者以 §2 步驟 2 建立自己的 namespace 後,同樣只需改本機檔案——namespace id 非機密,此慣例是為了讓 repo 範本對自架者永遠是「待填」狀態。
+
+**此慣例的代價與唯一失敗模式(2026-12-08 實際踩到,第 9 次部署)**:真實 id 只活在未提交檔案裡,所以**任何 `git checkout` / `git reset` / 重新 clone 都會把它還原成佔位符**,而 `git status` 顯示乾淨正是這個狀態的指紋(不是「一切正常」)。此時 `wrangler deploy` 會失敗,但**輸出長得很像成功**——`Total Upload`、bindings 列表、`env.QUEUE (REPLACE_WITH_...)` 都照印,錯誤只在最後一行:
+
+```
+✘ [ERROR] A request to the Cloudflare API (/accounts/<id>/workers/scripts/text-message-worker/versions) failed.
+  KV namespace 'REPLACE_WITH_YOUR_KV_NAMESPACE_ID' is not valid. [code: 10042]
+```
+
+- **症狀辨識**:線上 worker 的新路由回 `not_found`、`/health` 卻一切正常 → 部署的是舊版本腳本,不是路由寫錯。**驗部署成敗一律看線上探針,不看指令有沒有跑完**(錯誤訊息裡有 account id,容易誤判成「部署到別的帳號」——`wrangler.toml` 沒有 `account_id`,確實有這個可能,但先排除本項)。
+- **修法**:`npx wrangler kv namespace list` 查回 id(title 為 `QUEUE`)→ 填回本機 `wrangler.toml` → 重新部署 → **別 `git add` 該檔**。
+- 部署成功的樣子:最後會印 `Uploaded` / `Deployed ... triggers` / 網址 / `Current Version ID`。
 
 ## 3. 本機開發與驗收
 
