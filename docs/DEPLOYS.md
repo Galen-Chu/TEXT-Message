@@ -14,8 +14,14 @@
 | 6 | 2026-10-05 | 文庫雲端備份(`/api/library/save|load`) | `33f7bc6` | 部署後探針驗證 `invalid_code_id` 回應 |
 | 7 | 2026-10-08 | LinkedIn 串接(`/auth/linkedin/*`、`/api/linkedin/status|publish`、schedule platform=linkedin) | `711b17c` | secrets:`LINKEDIN_CLIENT_ID`/`LINKEDIN_CLIENT_SECRET`;`/health` 回 `linkedinConfigured:true` |
 | 8 | 2026-10-08 | LinkedIn scope 修正(openid+profile+w_member_social——openid 須搭配其他 OIDC scope) | `3cc473f` | 二次 Bummer 後修正,重部署即連接成功、發文驗收通過 |
+| 9 | 2026-12-08 | 兩批累積一次部署:①Threads 留言唯讀代讀(`GET /api/threads/interactions`、scope 增 `threads_read_replies`,2026-10-14)②佇列終局項目 30 天 TTL + 舊鍵清掃(PIPELINE-PLAN P3b,2026-12-07) | `f693eea` | Version ID `a8067b13`;探針驗證 `/api/threads/interactions` 回 `invalid_install_id`(無 install)/`not_connected`(假 install),部署前為 `not_found`。**部署後仍需重新連接 Threads 一次**(scope 固定於授權當下,既有 token 不會自動取得 `threads_read_replies`) |
 
-**待部署(第 9 列,維護者 `wrangler deploy` 後補記)**:一次部署帶兩批累積的 worker 變更——
+**第 9 次部署的踩坑(2026-12-08,值得記住)**:前兩次 `wrangler deploy` 都**失敗**但容易被誤判成成功——上傳與綁定列表都正常印出,錯誤在最後一行:
 
-1. **Threads 留言唯讀代讀**(2026-10-14,Notify 二期):`threads/interactions.ts` + `GET /api/threads/interactions`(不寫 KV、`Cache-Control: no-store`),OAuth scope 增 `threads_read_replies`。→ 部署後還要 ①Meta App 加 `threads_read_replies` ②**重新連接 Threads 一次**(scope 在授權當下固定,既有 token 不會自動取得新權限),否則卡片顯示「需要重新連接」。
-2. **佇列終局項目 30 天 TTL**(2026-12-07,PIPELINE-PLAN P3b 風險 8):`saveQueueItem` 對 done/failed/cancelled 加 `expirationTtl`,`scheduled()` 末尾清掃 TTL 上線前的舊鍵。→ 無 secret、無 `wrangler.toml` 變更;TTL 只對部署後新寫入的項目生效,舊項目靠清掃迴圈處理。部署後可在 `/api/queue` 觀察舊的 done 項目是否逐步消失。
+```
+✘ [ERROR] KV namespace 'REPLACE_WITH_YOUR_KV_NAMESPACE_ID' is not valid. [code: 10042]
+```
+
+原因=本機 `worker/wrangler.toml` 被 git 操作還原成 repo 裡的**佔位符**(§2.2 刻意讓真實 KV namespace id 只存在本機未提交檔案,代價就是任何 `git checkout`/`reset` 都會清掉它,而 `git status` 乾淨正是症狀)。修法:`npx wrangler kv namespace list` 查回 id(title `QUEUE`)→ 填回本機 `wrangler.toml` → 重新部署;**填回後勿 `git add` 該檔**。
+
+症狀辨識:線上 worker 的新路由回 `not_found`、`/health` 卻正常 → 腳本是舊版本,不是路由寫錯。驗證部署成不成功**看線上探針,不看指令看起來跑完了沒有**。
