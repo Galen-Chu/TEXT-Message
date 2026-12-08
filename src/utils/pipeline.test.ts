@@ -4,6 +4,8 @@ import {
   maxDate,
   needsTopUp,
   pickRotated,
+  pipelineMode,
+  poolTopUpCount,
   queuedLocalDates,
   remainingDays,
   tomorrowISO,
@@ -110,5 +112,43 @@ describe('pickRotated(文庫範本輪替,P1 來源)', () => {
   it('空 pool 或 count=0 → 不取,游標不動', () => {
     expect(pickRotated([], [], 3).picked).toEqual([]);
     expect(pickRotated(pool, [], 0).picked).toEqual([]);
+  });
+});
+
+describe('pipelineMode(架構 2 / P4,2026-12-08)', () => {
+  it('只有明確的 cloud-rule 才是無人值守', () => {
+    expect(pipelineMode({ mode: 'cloud-rule' })).toBe('cloud-rule');
+    expect(pipelineMode({ mode: 'prefill' })).toBe('prefill');
+  });
+
+  it('欄位缺少、值不認得、物件本身不存在 → 一律 prefill(舊資料/舊備份=既有行為)', () => {
+    expect(pipelineMode({})).toBe('prefill');
+    expect(pipelineMode({ mode: 'whatever' })).toBe('prefill');
+    expect(pipelineMode(null)).toBe('prefill');
+    expect(pipelineMode(undefined)).toBe('prefill');
+  });
+});
+
+describe('poolTopUpCount(這次該補幾筆進池)', () => {
+  const limit = 120;
+  const maxPerAdd = 30;
+
+  it('空池 → 補滿想備的天數', () => {
+    expect(poolTopUpCount({ horizonDays: 7, size: 0, limit, maxPerAdd })).toBe(7);
+  });
+
+  it('池裡還有的就是備糧,不重複備', () => {
+    expect(poolTopUpCount({ horizonDays: 7, size: 5, limit, maxPerAdd })).toBe(2);
+    expect(poolTopUpCount({ horizonDays: 7, size: 7, limit, maxPerAdd })).toBe(0);
+    expect(poolTopUpCount({ horizonDays: 7, size: 9, limit, maxPerAdd })).toBe(0);
+  });
+
+  it('受單次上限夾住', () => {
+    expect(poolTopUpCount({ horizonDays: 30, size: 0, limit, maxPerAdd })).toBe(30);
+  });
+
+  it('池快滿時只補得進剩餘空間', () => {
+    expect(poolTopUpCount({ horizonDays: 30, size: 118, limit, maxPerAdd })).toBe(0); // want=0 先夾
+    expect(poolTopUpCount({ horizonDays: 200, size: 118, limit, maxPerAdd })).toBe(2);
   });
 });

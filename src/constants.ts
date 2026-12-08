@@ -161,7 +161,7 @@ export const SCHEDULE_KIND_FILTERS: Array<'全部' | DocKind> = ['全部', 'draf
 /** 自動發文管線 P1 骨架(PIPELINE-PLAN 架構 1,2026-10-15)。 */
 export const PIPELINE_COPY = {
   cardTitle: '⚙️ 自動發文管線',
-  desc: '每天固定時間自動排程發文——從明天起預排數天,內容來源可選文庫範本輪替、Drive 日誌或本機日記(AI 生成)',
+  desc: '每天固定時間自動發文——交付方式可選「前端預排」(開站時逐日排進雲端佇列)或「無人值守」(worker 到點自己從內容池取一篇發);內容來源可選文庫範本輪替、Drive 日誌或本機日記(AI 生成)',
   enable: '啟用管線',
   enableHint: '啟用後每次開站自動補糧(冪等:已排的日期不重排)',
   timeLabel: '每天發佈時間(本機時區)',
@@ -170,6 +170,8 @@ export const PIPELINE_COPY = {
   statusQueued: (d: string) => `已排到 ${d || '(未排)'}`,
   statusRemaining: (n: number) => `存量 ${n} 天`,
   lowWater: '⚠ 管線存量不足 3 天——開站會自動補糧,或按「立即補糧」',
+  /** 無人值守模式的低水位(按鈕名不同,且池見底是「那天不發」而不是「漏一筆排程」)。 */
+  lowWaterPool: '⚠ 內容池存量不足 3 篇——開站會自動補池,或按「補糧進池」;池空的那天 worker 會跳過不發',
   notConnected: '需先連接 Threads(排程走雲端佇列)',
   backendOff: '後端未設定,管線不作用(僅設定可改)',
   fillNow: '立即補糧',
@@ -209,7 +211,60 @@ export const PIPELINE_COPY = {
   dashboardTitle: '📅 明天要發什麼',
   dashboardNone: '明天沒有自動排程(管線未啟用或尚未補糧)',
   dashboardPreview: 'Threads · 自動排程',
+  // ── 架構 2 / P4(無人值守:worker 端週期規則 + 內容池,2026-12-08)──
+  modeLabel: '交付方式',
+  modePrefill: '前端預排(逐日)',
+  modeCloudRule: '無人值守(雲端規則)',
+  modePrefillHint: '開站時把未來數天逐日排進雲端佇列——每天一筆、看得到日期,想改哪天就改哪天',
+  modeCloudRuleHint: '只維護一條「每天幾點發」的規則與一個內容池——worker 到點自己從池裡取一篇發,不必開站',
+  modeExclusive: '兩種方式互斥(同時跑會同一天各排一篇=重複發文)——切換後舊方式不再補新內容,但已排進佇列的照舊發出',
+  ruleTitle: '雲端規則',
+  ruleOn: '規則已啟用',
+  ruleOff: '規則未啟用',
+  ruleNone: '這台瀏覽器還沒設過規則',
+  ruleSummary: (time: string) => `每天 ${time}(本機時區)發一篇`,
+  ruleStartNote: (d: string) => `啟用日 ${d}——當天不補發,從隔天起算`,
+  ruleLastFired: (d: string) => `上次取用 ${d}`,
+  ruleEnable: '啟用無人值守',
+  ruleDisable: '停用無人值守',
+  ruleSaving: '寫入中…',
+  ruleSavedToast: (on: boolean) =>
+    on ? '無人值守已啟用——worker 每天到點自己從池裡取一篇發' : '無人值守已停用',
+  ruleFailedToast: '規則寫入失敗,稍後再試',
+  ruleInvalidTimeToast: '時間格式需為 HH:mm(例:09:00)',
+  poolTitle: '內容池',
+  poolStatus: (size: number, limit: number) => `池內 ${size} 篇(上限 ${limit})`,
+  poolEmpty: '池是空的——補糧後 worker 才有東西可發',
+  poolNext: '下次到點發的是池內第一篇(先進先出)',
+  poolReload: '重新讀取',
+  poolRemove: '刪這篇',
+  poolClear: '清空池',
+  poolClearConfirm: '清空內容池?',
+  poolClearConfirmDesc: (n: number) =>
+    `池內 ${n} 篇都會刪掉(已排進佇列的不受影響)。清空後 worker 到點會找不到內容——那天就不發也不報錯,直到你再補糧。`,
+  poolClearedToast: (n: number) => `已清空內容池(${n} 篇)`,
+  poolRemovedToast: '已從池內刪除一篇',
+  poolFilledToast: (n: number, size: number) => `已補 ${n} 篇進池(現有 ${size} 篇)`,
+  poolEnoughToast: (size: number) => `池內已有 ${size} 篇,無須補糧`,
+  poolReadFailedToast: '讀取內容池失敗——確認網路後重試',
+  poolFullToast: '內容池已滿——先清掉幾篇或等它發完再補',
+  poolAddFailedToast: '補池失敗(池寫入未成功),稍後再試',
+  fillPoolNow: '補糧進池',
+  fillingPool: '補池中…',
+  // 誠實標示(四條都是真限制,不是暫時狀況)
+  cloudHonesty1:
+    '「無人值守」指的是發佈不必開站;生成仍然只在瀏覽器(Gemini 金鑰不離開瀏覽器的紅線)——池見底還是得開站補糧',
+  cloudHonesty2: 'worker 每小時醒一次,實際發佈時間與設定時間最多差 60 分鐘',
+  cloudHonesty3: '規則與內容池都綁這台瀏覽器的安裝識別碼,不隨文庫備份漫遊——換機要重新設定',
+  cloudHonesty4: '到點時池是空的就跳過那天(不發、不報錯),下次到點再試',
 };
+
+/**
+ * 單次補池上限(與 worker 的 `POOL_MAX_ADD` 對齊——worker 側會自己再夾一次,
+ * 這裡只是讓前端別白跑一趟網路;池的總量上限由 `/api/pool` 回傳的 limit 決定,
+ * 不在前端硬寫)。
+ */
+export const POOL_MAX_ADD = 30;
 
 /** Drive 風格樣本上限(原 3 篇;2026-11-25 維護者實測後放寬至 10——單篇仍截 800 字,10 篇控制 prompt 體積)。 */
 export const DRIVE_STYLE_SAMPLE_LIMIT = 10;

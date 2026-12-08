@@ -61,6 +61,12 @@ export default function Schedule({ store }: { store: AppStore }) {
   const [manualKind, setManualKind] = useState<DocKind>('copy');
   // 文檔類別篩選(IA Phase 4 D10):套用於「選定日排程」與「所有排程」;週曆與逾期不受篩選影響
   const [kindFilter, setKindFilter] = useState<'全部' | DocKind>('全部');
+  // 清空內容池走確認 Modal(架構 2 / P4):池裡是已生成的成品,清掉不可再生(同日記/便條慣例)
+  const [clearingPool, setClearingPool] = useState(false);
+
+  // 無人值守(架構 2 / P4):交付模式與雲端規則/內容池狀態
+  const cloud = store.cloudPipeline;
+  const cloudMode = store.pipelineModeValue === 'cloud-rule';
 
   const kindMatch = (i: ScheduleItem) => kindFilter === '全部' || scheduleKindOf(i) === kindFilter;
 
@@ -395,6 +401,43 @@ export default function Schedule({ store }: { store: AppStore }) {
             {PIPELINE_COPY.desc}
           </div>
 
+          {/* P4:交付方式(前端預排 / 無人值守雲端規則)——兩者互斥,同時跑會同一天重複發文 */}
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
+            <label className="t-meta" style={{ fontWeight: 'var(--weight-bold)', color: 'var(--text-weak)' }}>
+              {PIPELINE_COPY.modeLabel}
+            </label>
+            {(
+              [
+                ['prefill', PIPELINE_COPY.modePrefill],
+                ['cloud-rule', PIPELINE_COPY.modeCloudRule],
+              ] as const
+            ).map(([value, label]) => {
+              const active = store.pipelineModeValue === value;
+              return (
+                <button
+                  key={value}
+                  onClick={() => store.updateAutoPipeline({ mode: value })}
+                  className="t-sub"
+                  style={{
+                    padding: '5px 11px',
+                    borderRadius: 8,
+                    fontWeight: 'var(--weight-bold)',
+                    background: active ? 'var(--pill-brand-bg)' : 'var(--card)',
+                    color: active ? 'var(--brand)' : 'var(--text-faint)',
+                    border: `1px solid ${active ? 'var(--brand)' : 'var(--pill-brand-bg-2)'}`,
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="t-note" style={{ marginBottom: 12 }}>
+            {cloudMode ? PIPELINE_COPY.modeCloudRuleHint : PIPELINE_COPY.modePrefillHint}
+            <br />
+            {PIPELINE_COPY.modeExclusive}
+          </div>
+
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
             <label className="t-meta" style={{ fontWeight: 'var(--weight-bold)', color: 'var(--text-weak)' }}>
               {PIPELINE_COPY.timeLabel}
@@ -565,7 +608,152 @@ export default function Schedule({ store }: { store: AppStore }) {
             </div>
           )}
 
-          {store.autoPipeline.enabled && (
+          {/* 無人值守:雲端規則 + 內容池(只在 cloud-rule 模式出現) */}
+          {cloudMode && (
+            <div
+              style={{
+                border: '1px solid var(--border-2)',
+                borderRadius: 10,
+                padding: 12,
+                marginBottom: 12,
+                background: 'var(--surface-soft)',
+              }}
+            >
+              <div
+                className="t-meta"
+                style={{ fontWeight: 'var(--weight-bold)', color: 'var(--text-weak)', marginBottom: 8 }}
+              >
+                {PIPELINE_COPY.ruleTitle}
+              </div>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+                <span
+                  className="t-sub"
+                  style={{
+                    fontWeight: 'var(--weight-bold)',
+                    color: cloud.rule?.enabled ? 'var(--brand)' : 'var(--text-faint)',
+                  }}
+                >
+                  {!cloud.ruleLoaded
+                    ? PIPELINE_COPY.ruleSaving
+                    : !cloud.rule
+                      ? PIPELINE_COPY.ruleNone
+                      : cloud.rule.enabled
+                        ? PIPELINE_COPY.ruleOn
+                        : PIPELINE_COPY.ruleOff}
+                </span>
+                <button
+                  className="btn btn-outline"
+                  style={{ borderRadius: 9 }}
+                  disabled={cloud.busy || store.threadsProxy.status !== 'connected'}
+                  onClick={() => void store.saveCloudRule(!cloud.rule?.enabled)}
+                >
+                  {cloud.busy
+                    ? PIPELINE_COPY.ruleSaving
+                    : cloud.rule?.enabled
+                      ? PIPELINE_COPY.ruleDisable
+                      : PIPELINE_COPY.ruleEnable}
+                </button>
+              </div>
+              {cloud.rule && (
+                <div className="t-meta" style={{ marginBottom: 10 }}>
+                  {PIPELINE_COPY.ruleSummary(cloud.rule.time)}
+                  {' · '}
+                  {PIPELINE_COPY.ruleStartNote(cloud.rule.startDate)}
+                  {cloud.rule.lastFiredDate && (
+                    <>
+                      {' · '}
+                      {PIPELINE_COPY.ruleLastFired(cloud.rule.lastFiredDate)}
+                    </>
+                  )}
+                </div>
+              )}
+
+              <div
+                className="t-meta"
+                style={{ fontWeight: 'var(--weight-bold)', color: 'var(--text-weak)', marginBottom: 8 }}
+              >
+                {PIPELINE_COPY.poolTitle}
+              </div>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
+                <span className="t-sub t-num" style={{ fontWeight: 'var(--weight-bold)' }}>
+                  {cloud.poolLoaded
+                    ? PIPELINE_COPY.poolStatus(cloud.poolSize, cloud.poolLimit)
+                    : PIPELINE_COPY.poolReload}
+                </span>
+                <button
+                  onClick={() => void cloud.loadPool()}
+                  disabled={cloud.poolLoading}
+                  className="t-meta"
+                  style={{ fontWeight: 'var(--weight-bold)', color: 'var(--brand)' }}
+                >
+                  {PIPELINE_COPY.poolReload}
+                </button>
+                {cloud.poolSize > 0 && (
+                  <button
+                    onClick={() => setClearingPool(true)}
+                    className="t-meta"
+                    style={{ fontWeight: 'var(--weight-bold)', color: 'var(--error)' }}
+                  >
+                    {PIPELINE_COPY.poolClear}
+                  </button>
+                )}
+              </div>
+              {cloud.poolLoaded && cloud.pool.length === 0 ? (
+                <div className="t-meta" style={{ marginBottom: 8 }}>
+                  {PIPELINE_COPY.poolEmpty}
+                </div>
+              ) : (
+                <>
+                  <div className="t-meta" style={{ marginBottom: 6 }}>
+                    {PIPELINE_COPY.poolNext}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
+                    {cloud.pool.map((p, idx) => (
+                      <div
+                        key={p.id}
+                        style={{
+                          display: 'flex',
+                          gap: 8,
+                          alignItems: 'flex-start',
+                          justifyContent: 'space-between',
+                          border: '1px solid var(--border-2)',
+                          borderRadius: 8,
+                          padding: '6px 8px',
+                          background: 'var(--card)',
+                        }}
+                      >
+                        <span className="t-meta t-num" style={{ color: 'var(--text-faint)' }}>
+                          {idx + 1}
+                        </span>
+                        <span className="t-meta" style={{ flex: 1, whiteSpace: 'pre-wrap' }}>
+                          {p.text}
+                        </span>
+                        <button
+                          onClick={() => void store.removePoolItem(p.id)}
+                          disabled={cloud.busy}
+                          className="t-meta"
+                          style={{ fontWeight: 'var(--weight-bold)', color: 'var(--error)' }}
+                        >
+                          {PIPELINE_COPY.poolRemove}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+              <div className="t-note">
+                {PIPELINE_COPY.cloudHonesty1}
+                <br />
+                {PIPELINE_COPY.cloudHonesty2}
+                <br />
+                {PIPELINE_COPY.cloudHonesty3}
+                <br />
+                {PIPELINE_COPY.cloudHonesty4}
+              </div>
+            </div>
+          )}
+
+          {store.autoPipeline.enabled && !cloudMode && (
             <div
               className="t-sub"
               style={{
@@ -581,7 +769,7 @@ export default function Schedule({ store }: { store: AppStore }) {
           )}
           {store.autoPipeline.enabled && store.pipelineLowWater && (
             <div className="t-meta" style={{ color: 'var(--accent)', marginBottom: 8 }}>
-              {PIPELINE_COPY.lowWater}
+              {cloudMode ? PIPELINE_COPY.lowWaterPool : PIPELINE_COPY.lowWater}
             </div>
           )}
           {store.autoPipeline.enabled && store.threadsProxy.status !== 'connected' && (
@@ -594,9 +782,9 @@ export default function Schedule({ store }: { store: AppStore }) {
             className="btn btn-outline"
             style={{ borderRadius: 9 }}
             disabled={!store.autoPipeline.enabled || store.threadsProxy.status !== 'connected'}
-            onClick={() => void store.topUpPipeline()}
+            onClick={() => void (cloudMode ? store.fillPool() : store.topUpPipeline())}
           >
-            {PIPELINE_COPY.fillNow}
+            {cloudMode ? PIPELINE_COPY.fillPoolNow : PIPELINE_COPY.fillNow}
           </button>
         </div>
       )}
@@ -785,6 +973,36 @@ export default function Schedule({ store }: { store: AppStore }) {
             </button>
             <button className="btn btn-primary" style={{ borderRadius: 9 }} onClick={saveModal}>
               {editingId ? '儲存變更' : '新增'}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* 清空內容池確認(P4):池內是已生成的成品,清掉不可再生 */}
+      {clearingPool && (
+        <Modal onClose={() => setClearingPool(false)} width={400} label={PIPELINE_COPY.poolClearConfirm}>
+          <div className="t-card-title" style={{ marginBottom: 8 }}>
+            {PIPELINE_COPY.poolClearConfirm}
+          </div>
+          <div
+            className="t-body"
+            style={{ color: 'var(--text-weak)', marginBottom: 16, lineHeight: 'var(--leading-normal)' }}
+          >
+            {PIPELINE_COPY.poolClearConfirmDesc(cloud.poolSize)}
+          </div>
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+            <button className="btn btn-ghost" style={{ borderRadius: 9 }} onClick={() => setClearingPool(false)}>
+              取消
+            </button>
+            <button
+              className="btn btn-primary"
+              style={{ borderRadius: 9, background: 'var(--error)' }}
+              onClick={() => {
+                void store.clearPool();
+                setClearingPool(false);
+              }}
+            >
+              {PIPELINE_COPY.poolClear}
             </button>
           </div>
         </Modal>

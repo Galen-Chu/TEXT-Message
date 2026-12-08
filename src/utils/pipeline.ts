@@ -7,6 +7,32 @@ import { toISODate } from './date';
 
 export type PipelineSource = 'journal-ai' | 'diary-ai' | 'templates' | 'manual';
 
+/**
+ * 交付模式(架構 2 / P4,2026-12-08)。`'prefill'`=前端逐日預排雲端佇列(架構 1);
+ * `'cloud-rule'`=前端補內容池、worker 依規則每天自己取一筆發(無人值守)。
+ */
+export type PipelineMode = 'prefill' | 'cloud-rule';
+
+/**
+ * 讀出交付模式:**欄位缺少或值不認得都回 `'prefill'`**——舊資料、舊備份與壞形狀
+ * 一律落在既有行為(架構 1),不會因為一個欄位就把人推進無人值守。
+ */
+export function pipelineMode(v: { mode?: string } | null | undefined): PipelineMode {
+  return v?.mode === 'cloud-rule' ? 'cloud-rule' : 'prefill';
+}
+
+/** 這次該補幾筆進池:受「還想備幾天」與池剩餘空間夾擠,不足即 0(呼叫端誠實提示)。 */
+export function poolTopUpCount(opts: {
+  horizonDays: number;
+  size: number;
+  limit: number;
+  maxPerAdd: number;
+}): number {
+  const room = Math.max(0, opts.limit - opts.size);
+  const want = Math.max(0, opts.horizonDays - opts.size); // 池裡還在的就是備糧,不重複備
+  return Math.min(want, room, opts.maxPerAdd);
+}
+
 /** 每日預排單元:date=本機 YYYY-MM-DD,publishAt=該日本機 time 的 epoch ms。 */
 export interface DailyPlanItem {
   date: string;

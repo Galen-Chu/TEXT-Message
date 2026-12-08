@@ -17,7 +17,13 @@
  *   POST /api/schedule          {installId, text, publishAt, platform?} → 加入排程佇列(platform 預設 threads)
  *   GET  /api/queue?install=<id>                            → 檢視佇列
  *   POST /api/queue/cancel      {installId, itemId}          → 取消排程
- * cron(每小時整點,見 wrangler.toml):掃描到期項目並依 platform 代發,失敗指數退避重試(上限 3 次)。
+ *   GET  /api/rule?install=<id>                             → 無人值守規則(架構 2 / P4,2026-12-08)
+ *   POST /api/rule   {installId, enabled, platform?, time, tzOffsetMinutes} → 設定規則
+ *   GET  /api/pool?install=<id>                             → 內容池(FIFO:第一筆=下次要發的)
+ *   POST /api/pool/add    {installId, texts[], platform?, source?} → 補池
+ *   POST /api/pool/remove {installId, itemId | all:true}    → 刪一筆 / 清空
+ * cron(每小時整點,見 wrangler.toml):①先依規則把池裡的一筆 materialize 成 pending 佇列項目
+ *   ②掃描到期項目並依 platform 代發,失敗指數退避重試(上限 3 次)③清掃過期終局項目。
  */
 import type { Env } from './config';
 import { facebookSystemUserMode, QUEUE_TERMINAL_TTL_SECONDS } from './config';
@@ -32,16 +38,31 @@ import {
 } from './queue/due';
 import { hmacHex } from './store/crypto';
 import {
+  addPoolItem,
+  deletePoolKey,
+  listPoolEntries,
   listQueueItems,
+  listRules,
   loadFacebookToken,
   loadLinkedInToken,
   loadQueueItem,
+  loadRule,
   loadThreadsToken,
   saveFacebookToken,
   saveLinkedInToken,
   saveQueueItem,
+  saveRule,
   saveThreadsToken,
 } from './store/kv';
+import {
+  localParts,
+  parseHhMm,
+  ruleDueDate,
+  ruleFireAt,
+  ruleItemId,
+  type PostingRule,
+} from './pipeline/rule';
+import { POOL_MAX_ADD, POOL_MAX_ITEMS, type PoolItem } from './pipeline/pool';
 import { publishLinkedInText, validateLinkedInText } from './linkedin/publish';
 import {
   buildLinkedInAuthorizeUrl,
@@ -110,6 +131,75 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown>> 
     return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
   } catch {
     return {};
+  }
+}
+
+/** body/查詢字串的 platform 正規化(預設 threads,回溯相容既有前端)。 */
+function normalizePlatform(v: unknown): 'threads' | 'facebook' | 'linkedin' {
+  return v === 'facebook' ? 'facebook' : v === 'linkedin' ? 'linkedin' : 'threads';
+}
+
+/** 依平台驗證貼文字數上限。 */
+function validTextFor(platform: string, text: string): boolean {
+  if (platform === 'facebook') return validateFacebookText(text).ok;
+  if (platform === 'linkedin') return validateLinkedInText(text).ok;
+  return validateThreadsText(text).ok;
+}
+
+/**
+ * 無人值守規則 → 佇列項目(架構 2 / P4,2026-12-08)。
+ *
+ * 刻意**不直接發佈**:到點時只把池裡的一筆寫成 pending 佇列項目,交給既有到期掃描發。
+ * 於是 token 刷新、指數退避重試、終局 30 天 TTL、前端「雲端佇列」卡的可見性、P3a 的
+ * 發文趨勢回填,全部沿用,不必為新路徑再寫一套。
+ *
+ * 兩個「寧漏不重」的順序決定:
+ * ①**冪等靠決定性佇列 id**(`rule-<本機日期>`):產出前先讀該鍵,存在即跳過——不依賴規則
+ *   寫回成功,也永遠不會把已 `done` 的項目覆寫回 `pending`(那正是重複發文的路徑)。
+ * ②**先刪池、後寫佇列**:反過來的話,刪除失敗會讓同一篇素材明天再被取走一次(重複內容,
+ *   PIPELINE-PLAN 風險 3);這個順序最壞只是丟掉池裡一筆,代價小得多。
+ */
+export async function materializeRules(env: Env, now: number): Promise<void> {
+  let rules: PostingRule[];
+  try {
+    rules = await listRules(env.QUEUE);
+  } catch {
+    return; // 規則列不出來不影響發佈主流程,下個整點再試
+  }
+  for (const rule of rules) {
+    try {
+      const date = ruleDueDate(rule, now);
+      if (!date) continue;
+      const itemId = ruleItemId(date);
+      const already = await loadQueueItem(env.QUEUE, rule.installId, itemId);
+      if (already) {
+        // 今天已產過(可能是上一輪寫回規則失敗):補記 lastFiredDate 讓之後能快速跳過
+        if (rule.lastFiredDate !== date) {
+          await saveRule(env.QUEUE, { ...rule, lastFiredDate: date, lastFiredAt: now });
+        }
+        continue;
+      }
+      const entries = await listPoolEntries(env.QUEUE, rule.installId);
+      const next = entries[0]; // FIFO:先補的先發
+      // 池乾了:刻意**不**標記 lastFiredDate——當天補了池,下一個整點仍會發出今天這篇
+      if (!next) continue;
+      const publishAt = ruleFireAt(rule, date);
+      if (!Number.isFinite(publishAt)) continue;
+      await deletePoolKey(env.QUEUE, next.key);
+      const item: QueueItem = {
+        id: itemId,
+        installId: rule.installId,
+        platform: rule.platform,
+        text: next.item.text,
+        publishAt,
+        status: 'pending',
+        attempts: 0,
+      };
+      await saveQueueItem(env.QUEUE, item);
+      await saveRule(env.QUEUE, { ...rule, lastFiredDate: date, lastFiredAt: now });
+    } catch {
+      // 單一安裝失敗不連坐其他安裝,也不影響發佈主流程
+    }
   }
 }
 
@@ -376,16 +466,9 @@ export default {
       const text = String(body.text ?? '');
       const publishAt = Number(body.publishAt ?? 0);
       // platform:'threads'(預設,回溯相容既有前端)| 'facebook' | 'linkedin'
-      const platform =
-        body.platform === 'facebook' ? 'facebook' : body.platform === 'linkedin' ? 'linkedin' : 'threads';
+      const platform = normalizePlatform(body.platform);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
-      const valid =
-        platform === 'facebook'
-          ? validateFacebookText(text)
-          : platform === 'linkedin'
-            ? validateLinkedInText(text)
-            : validateThreadsText(text);
-      if (!valid.ok) return json({ error: 'invalid_text' }, 400, cors);
+      if (!validTextFor(platform, text)) return json({ error: 'invalid_text' }, 400, cors);
       if (!Number.isFinite(publishAt) || publishAt <= Date.now() || publishAt > Date.now() + MAX_SCHEDULE_AHEAD_MS) {
         return json({ error: 'invalid_publish_at' }, 400, cors);
       }
@@ -466,12 +549,113 @@ export default {
       return json({ ok: true }, 200, cors);
     }
 
+    // ---- 無人值守發文:規則 + 內容池(架構 2 / P4,2026-12-08)----
+    // 池裡是瀏覽器生成好的貼文成品文字 → 落在既有資料邊界紅線內,紅線零修訂。
+    if (url.pathname === '/api/rule' && request.method === 'GET') {
+      const installId = url.searchParams.get('install') ?? '';
+      if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
+      return json({ rule: await loadRule(env.QUEUE, installId) }, 200, cors);
+    }
+
+    if (url.pathname === '/api/rule' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const installId = String(body.installId ?? '');
+      if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
+      const time = String(body.time ?? '');
+      if (parseHhMm(time) === null) return json({ error: 'invalid_time' }, 400, cors);
+      const tzOffsetMinutes = Number(body.tzOffsetMinutes);
+      if (!Number.isFinite(tzOffsetMinutes) || Math.abs(tzOffsetMinutes) > 14 * 60) {
+        return json({ error: 'invalid_timezone' }, 400, cors);
+      }
+      const enabled = body.enabled === true;
+      const existing = await loadRule(env.QUEUE, installId);
+      // startDate=「啟用當日」:當天刻意不補發,從隔天起算(人審窗口,同架構 1 的「從明天起」)。
+      // 已啟用中只改時間/平台 → 保留原 startDate,不必再等一天。
+      const startDate =
+        existing && existing.enabled && enabled
+          ? existing.startDate
+          : localParts(Date.now(), tzOffsetMinutes).date;
+      const rule: PostingRule = {
+        installId,
+        enabled,
+        platform: normalizePlatform(body.platform),
+        time,
+        tzOffsetMinutes,
+        startDate,
+        lastFiredDate: existing?.lastFiredDate,
+        lastFiredAt: existing?.lastFiredAt,
+      };
+      await saveRule(env.QUEUE, rule);
+      return json({ rule }, 200, cors);
+    }
+
+    if (url.pathname === '/api/pool' && request.method === 'GET') {
+      const installId = url.searchParams.get('install') ?? '';
+      if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
+      const entries = await listPoolEntries(env.QUEUE, installId);
+      // FIFO:items[0] 就是下次規則到點要發的那篇(前端據此誠實預覽「明天要發什麼」)
+      return json(
+        { items: entries.map((e) => e.item), size: entries.length, limit: POOL_MAX_ITEMS },
+        200,
+        cors,
+      );
+    }
+
+    if (url.pathname === '/api/pool/add' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const installId = String(body.installId ?? '');
+      if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
+      const texts = Array.isArray(body.texts) ? body.texts : [];
+      if (!texts.length) return json({ error: 'invalid_request' }, 400, cors);
+      if (texts.length > POOL_MAX_ADD) return json({ error: 'too_many' }, 400, cors);
+      const platform = normalizePlatform(body.platform);
+      const source = typeof body.source === 'string' ? body.source.slice(0, 32) : undefined;
+      const existing = await listPoolEntries(env.QUEUE, installId);
+      const room = POOL_MAX_ITEMS - existing.length;
+      if (room <= 0) return json({ error: 'pool_full', size: existing.length }, 409, cors);
+      const base = Date.now();
+      let added = 0;
+      for (const raw of texts) {
+        if (added >= room) break;
+        const text = String(raw ?? '');
+        if (!validTextFor(platform, text)) continue; // 單筆不合規跳過,不整批退(沿既制:半成品比全無好)
+        // createdAt 逐筆遞增:金鑰字典序=生成順序,池的 FIFO 與瀏覽器生成的順序一致
+        const item: PoolItem = { id: crypto.randomUUID(), text, createdAt: base + added, source };
+        await addPoolItem(env.QUEUE, installId, item);
+        added += 1;
+      }
+      return json({ added, size: existing.length + added, limit: POOL_MAX_ITEMS }, 201, cors);
+    }
+
+    if (url.pathname === '/api/pool/remove' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const installId = String(body.installId ?? '');
+      if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
+      const all = body.all === true;
+      const itemId = String(body.itemId ?? '');
+      if (!all && !itemId) return json({ error: 'invalid_request' }, 400, cors);
+      const entries = await listPoolEntries(env.QUEUE, installId);
+      let removed = 0;
+      for (const e of entries) {
+        if (!all && e.item.id !== itemId) continue;
+        await deletePoolKey(env.QUEUE, e.key);
+        removed += 1;
+      }
+      if (!removed) return json({ error: 'not_found' }, 404, cors);
+      return json({ removed, size: entries.length - removed }, 200, cors);
+    }
+
     return json({ error: 'not_found' }, 404, cors);
   },
 
-  /** cron(每小時整點):掃描到期項目依 platform 代發;單項失敗不影響其他項目。末尾清掃過期舊項目。 */
+  /**
+   * cron(每小時整點):①先依無人值守規則把池裡的一筆 materialize 成 pending 佇列項目
+   * ②掃描到期項目依 platform 代發(單項失敗不影響其他項目)③末尾清掃過期舊項目。
+   */
   async scheduled(_event: ScheduledEventLike, env: Env): Promise<void> {
     const now = Date.now();
+    // 先 materialize 再掃到期:產出的項目 publishAt <= now,同一輪就會被發出去
+    await materializeRules(env, now);
     const items = await listQueueItems(env.QUEUE, QUEUE_PREFIX);
     const due = items.filter((i) => isDue(i, now));
     for (const item of due) {

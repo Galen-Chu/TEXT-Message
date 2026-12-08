@@ -68,8 +68,11 @@ describe('文庫雲端備份:payload(方案 A)', () => {
       usedJournalDates: ['2026-10-20'],
       sourceCategory: '日常分享',
       usedTemplateIds: ['t1'],
+      mode: 'cloud-rule',
     };
-    // 投影只含設定+素材游標——enabled/queuedThrough/lastFilledAt 刻意不帶
+    // 投影只含設定+素材游標——enabled/queuedThrough/lastFilledAt 刻意不帶;
+    // mode 同理(P4,2026-12-08):規則與內容池都按 installId 分帳、不隨備份漫遊,
+    // 帶過去會讓另一台機器顯示「無人值守」卻既無規則也無池。下面的 toEqual 即守門。
     const ps = pipelineSettingsOf(full);
     expect(ps).toEqual({
       platform: 'threads',

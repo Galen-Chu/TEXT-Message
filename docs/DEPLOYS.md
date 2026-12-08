@@ -16,6 +16,8 @@
 | 8 | 2026-10-08 | LinkedIn scope 修正(openid+profile+w_member_social——openid 須搭配其他 OIDC scope) | `3cc473f` | 二次 Bummer 後修正,重部署即連接成功、發文驗收通過 |
 | 9 | 2026-12-08 | 兩批累積一次部署:①Threads 留言唯讀代讀(`GET /api/threads/interactions`、scope 增 `threads_read_replies`,2026-10-14)②佇列終局項目 30 天 TTL + 舊鍵清掃(PIPELINE-PLAN P3b,2026-12-07) | `f693eea` | Version ID `a8067b13`;探針驗證 `/api/threads/interactions` 回 `invalid_install_id`(無 install)/`not_connected`(假 install),部署前為 `not_found`。**部署後仍需重新連接 Threads 一次**(scope 固定於授權當下,既有 token 不會自動取得 `threads_read_replies`) |
 
+**⏳ 待部署(第 10 列,2026-12-09)**:無人值守發文(PIPELINE-PLAN 架構 2 / P4)——新端點 `GET|POST /api/rule`、`GET /api/pool`、`POST /api/pool/add|remove`,cron 於到期掃描**之前**先跑 `materializeRules`(到點的規則從內容池取第一筆寫成當天的 `pending` 佇列項目);新 KV 金鑰前綴 `rule:` 與 `pool:`(**兩者刻意無 TTL**)。**無新增 secrets、無新 KV namespace**。維護者執行 `cd worker && npx wrangler deploy` 後:①在本表補第 10 列(含 Version ID)②探針驗證 `GET /api/rule`(無 install 應回 `invalid_install_id`,部署前為 `not_found`)。**前置提醒**:若本機 `worker/wrangler.toml` 不存在(全新 clone 或曾被清掉),先 `cp wrangler.toml.example wrangler.toml` 並填回真實 KV id——見下方第 9 次的踩坑。詳見 `BACKEND.md` §11。
+
 **第 9 次部署的踩坑(2026-12-08,值得記住)**:前兩次 `wrangler deploy` 都**失敗**但容易被誤判成成功——上傳與綁定列表都正常印出,錯誤在最後一行:
 
 ```

@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addPoolItems,
   cancelThreadsQueueItem,
   checkThreadsStatus,
+  getPostingRule,
+  listPool,
   listThreadsQueue,
   publishThreadsNow,
+  removePoolItems,
+  savePostingRule,
   scheduleThreadsPost,
   threadsAuthStartUrl,
   type Fetcher,
@@ -94,5 +99,122 @@ describe('requestJson(經各 API 驗證)', () => {
     expect(
       await listThreadsQueue({ base: BASE, installId: INSTALL, fetcher: bad }),
     ).toEqual({ ok: false, code: 'unknown' });
+  });
+});
+
+describe('無人值守規則與內容池(架構 2 / P4,2026-12-08)', () => {
+  /** 記下完整請求形狀(URL、method、每個欄位名)——串接紀律。 */
+  function capture(data: unknown, status = 200) {
+    const seen = { url: '', method: '', body: '' };
+    const fetcher: Fetcher = async (url, init) => {
+      seen.url = String(url);
+      seen.method = String(init?.method ?? '');
+      seen.body = String(init?.body ?? '');
+      return new Response(JSON.stringify(data), { status });
+    };
+    return { seen, fetcher };
+  }
+
+  it('GET /api/rule:帶 install 參數;沒有規則時 rule=null', async () => {
+    const { seen, fetcher } = capture({ rule: null });
+    expect(await getPostingRule({ base: BASE, installId: INSTALL, fetcher })).toEqual({
+      ok: true,
+      data: { rule: null },
+    });
+    expect(seen.url).toBe(`${BASE}/api/rule?install=${encodeURIComponent(INSTALL)}`);
+    expect(seen.method).toBe('GET');
+  });
+
+  it('POST /api/rule:body 含 tzOffsetMinutes(worker 不自己換算時區)', async () => {
+    const rule = {
+      enabled: true,
+      platform: 'threads',
+      time: '09:00',
+      tzOffsetMinutes: -480,
+      startDate: '2026-12-08',
+    };
+    const { seen, fetcher } = capture({ rule });
+    const r = await savePostingRule({
+      base: BASE,
+      installId: INSTALL,
+      enabled: true,
+      platform: 'threads',
+      time: '09:00',
+      tzOffsetMinutes: -480,
+      fetcher,
+    });
+    expect(r).toEqual({ ok: true, data: { rule } });
+    expect(seen.url).toBe(`${BASE}/api/rule`);
+    expect(seen.method).toBe('POST');
+    expect(JSON.parse(seen.body)).toEqual({
+      installId: INSTALL,
+      enabled: true,
+      platform: 'threads',
+      time: '09:00',
+      tzOffsetMinutes: -480,
+    });
+  });
+
+  it('時間格式錯誤如實回 invalid_time(不收斂成 unknown——使用者輸入造成的可行動錯誤)', async () => {
+    const { fetcher } = capture({ error: 'invalid_time' }, 400);
+    expect(
+      await savePostingRule({
+        base: BASE,
+        installId: INSTALL,
+        enabled: true,
+        platform: 'threads',
+        time: '9:00',
+        tzOffsetMinutes: -480,
+        fetcher,
+      }),
+    ).toEqual({ ok: false, code: 'invalid_time' });
+  });
+
+  it('GET /api/pool:回 items/size/limit(items[0]=下次要發的那篇)', async () => {
+    const items = [{ id: 'p1', text: '第一篇', createdAt: 1, source: 'diary-ai' }];
+    const { seen, fetcher } = capture({ items, size: 1, limit: 120 });
+    expect(await listPool({ base: BASE, installId: INSTALL, fetcher })).toEqual({
+      ok: true,
+      data: { items, size: 1, limit: 120 },
+    });
+    expect(seen.url).toBe(`${BASE}/api/pool?install=${encodeURIComponent(INSTALL)}`);
+  });
+
+  it('POST /api/pool/add:body 含 texts 陣列與平台、來源標記', async () => {
+    const { seen, fetcher } = capture({ added: 2, size: 2, limit: 120 }, 201);
+    const r = await addPoolItems({
+      base: BASE,
+      installId: INSTALL,
+      texts: ['一', '二'],
+      platform: 'threads',
+      source: 'diary-ai',
+      fetcher,
+    });
+    expect(r).toEqual({ ok: true, data: { added: 2, size: 2, limit: 120 } });
+    expect(seen.url).toBe(`${BASE}/api/pool/add`);
+    expect(JSON.parse(seen.body)).toEqual({
+      installId: INSTALL,
+      texts: ['一', '二'],
+      platform: 'threads',
+      source: 'diary-ai',
+    });
+  });
+
+  it('池滿如實回 pool_full(可行動:先清池或等它發完)', async () => {
+    const { fetcher } = capture({ error: 'pool_full', size: 120 }, 409);
+    expect(
+      await addPoolItems({ base: BASE, installId: INSTALL, texts: ['一'], platform: 'threads', fetcher }),
+    ).toEqual({ ok: false, code: 'pool_full' });
+  });
+
+  it('POST /api/pool/remove:刪一筆帶 itemId,清空帶 all(互斥,不混送)', async () => {
+    const one = capture({ removed: 1, size: 0 });
+    await removePoolItems({ base: BASE, installId: INSTALL, itemId: 'p1', fetcher: one.fetcher });
+    expect(one.seen.url).toBe(`${BASE}/api/pool/remove`);
+    expect(JSON.parse(one.seen.body)).toEqual({ installId: INSTALL, itemId: 'p1' });
+
+    const all = capture({ removed: 3, size: 0 });
+    await removePoolItems({ base: BASE, installId: INSTALL, all: true, fetcher: all.fetcher });
+    expect(JSON.parse(all.seen.body)).toEqual({ installId: INSTALL, all: true });
   });
 });

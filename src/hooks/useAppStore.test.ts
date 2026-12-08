@@ -10,7 +10,16 @@ function seedEmptyDrafts(): void {
 import { useAppStore } from './useAppStore';
 import { generatePlatformVariants, suggestHashtagsFor } from '../services/gemini/variants';
 import { generateJournalPost, rewriteWithGemini } from '../services/gemini/rewrite';
-import { checkThreadsStatus, libraryLoad, librarySave, listThreadsQueue, scheduleThreadsPost } from '../services/backend/client';
+import {
+  addPoolItems,
+  checkThreadsStatus,
+  libraryLoad,
+  librarySave,
+  listPool,
+  listThreadsQueue,
+  savePostingRule,
+  scheduleThreadsPost,
+} from '../services/backend/client';
 import { encryptLibraryBlob } from '../services/library/crypto';
 import { buildLibraryPayload } from '../services/library/payload';
 import { noteFileName } from '../services/notes/vaultMarkdown';
@@ -59,6 +68,25 @@ vi.mock('../services/backend/client', async (importOriginal) => {
     // 管線 A 測試(2026-11-25)需要 Threads 佇列讀寫;未 stub 會真的 fetch worker.test
     listThreadsQueue: vi.fn(async () => ({ ok: true, data: { items: [] } })),
     scheduleThreadsPost: vi.fn(async () => ({ ok: true, data: { itemId: 'q-test' } })),
+    // 無人值守(架構 2 / P4,2026-12-08):useCloudPipeline **掛載時**就讀規則與池,
+    // 不 stub 就是上面 LinkedIn 那次紅燈的完全重演(真的 fetch → 回應在 jsdom 拆掉後才
+    // resolve → setState 撞上已不存在的 window)。
+    getPostingRule: vi.fn(async () => ({ ok: true, data: { rule: null } })),
+    savePostingRule: vi.fn(async () => ({
+      ok: true,
+      data: {
+        rule: {
+          enabled: true,
+          platform: 'threads',
+          time: '09:00',
+          tzOffsetMinutes: -480,
+          startDate: '2026-12-08',
+        },
+      },
+    })),
+    listPool: vi.fn(async () => ({ ok: true, data: { items: [], size: 0, limit: 120 } })),
+    addPoolItems: vi.fn(async () => ({ ok: true, data: { added: 0, size: 0, limit: 120 } })),
+    removePoolItems: vi.fn(async () => ({ ok: true, data: { removed: 0, size: 0 } })),
   };
 });
 
@@ -1757,5 +1785,185 @@ describe('useAppStore:雲端佇列回填發文趨勢(風險 9,2026-12-07)', () =
       await result.current.threadsProxy.loadQueue();
     });
     expect(result.current.publishedHistory.map((p) => p.id)).toEqual(['hp-manual']);
+  });
+});
+
+describe('useAppStore:無人值守補池(架構 2 / P4,2026-12-08)', () => {
+  /** 掛載前置:Threads 已連線(fillPool 的硬前置,與 topUpPipeline 同)。 */
+  async function connected() {
+    vi.mocked(checkThreadsStatus).mockResolvedValue({ ok: true, data: { connected: true } });
+  }
+
+  it('存量夠就不生成:回 0、不碰 Gemini、不寫池', async () => {
+    await connected();
+    // 想備 7 天、池內已有 7 篇 → poolTopUpCount = 0
+    vi.mocked(listPool).mockResolvedValue({
+      ok: true,
+      data: { items: [], size: 7, limit: 120 },
+    });
+    const { result } = renderHook(() => useAppStore());
+    await act(async () => {});
+    act(() =>
+      result.current.updateAutoPipeline({
+        enabled: true,
+        mode: 'cloud-rule',
+        source: 'diary-ai',
+        horizonDays: 7,
+      }),
+    );
+    act(() => result.current.setGeminiKey('AQ.p4-key-enough'));
+    act(() => result.current.addDiaryEntry({ date: '2026-12-05', title: '', body: '素材'.repeat(40) }));
+
+    let n = -99;
+    await act(async () => {
+      n = await result.current.fillPool();
+    });
+    expect(n).toBe(0);
+    expect(result.current.toastMessage).toContain('池內已有 7 篇');
+    expect(generateJournalPost).not.toHaveBeenCalled();
+    expect(addPoolItems).not.toHaveBeenCalled();
+  });
+
+  it('日記來源:生成成品 → 整批送進池(完整請求形狀);游標推進、queuedThrough 不動', async () => {
+    await connected();
+    vi.mocked(listPool).mockResolvedValue({ ok: true, data: { items: [], size: 0, limit: 120 } });
+    vi.mocked(addPoolItems).mockResolvedValue({
+      ok: true,
+      data: { added: 2, size: 2, limit: 120 },
+    });
+    vi.mocked(generateJournalPost).mockResolvedValue({ ok: true, text: '池裡的貼文' });
+    const { result } = renderHook(() => useAppStore());
+    await act(async () => {});
+    act(() =>
+      result.current.updateAutoPipeline({
+        enabled: true,
+        mode: 'cloud-rule',
+        source: 'diary-ai',
+        horizonDays: 2,
+      }),
+    );
+    act(() => result.current.setGeminiKey('AQ.p4-key-fill'));
+    act(() => result.current.addDiaryEntry({ date: '2026-12-04', title: '', body: '較舊素材'.repeat(30) }));
+    act(() => result.current.addDiaryEntry({ date: '2026-12-05', title: '', body: '較新素材'.repeat(30) }));
+
+    let n = -99;
+    await act(async () => {
+      n = await result.current.fillPool();
+    });
+    expect(n).toBe(2);
+    expect(generateJournalPost).toHaveBeenCalledTimes(2);
+    // 送池是一次請求帶整批(worker 逐筆寫 KV);平台與來源一併帶上
+    expect(addPoolItems).toHaveBeenCalledTimes(1);
+    const sent = vi.mocked(addPoolItems).mock.calls[0][0];
+    expect(sent.texts).toEqual(['池裡的貼文', '池裡的貼文']);
+    expect(sent.platform).toBe('threads');
+    expect(sent.source).toBe('diary-ai');
+    // 選料新→舊;素材去重游標只記真的進了池的那幾筆
+    expect(result.current.autoPipeline.usedJournalDates).toEqual(['2026-12-05', '2026-12-04']);
+    // 這個模式沒有「排到哪天」——發幾天由池存量決定,游標刻意不動
+    expect(result.current.autoPipeline.queuedThrough).toBe('');
+    expect(scheduleThreadsPost).not.toHaveBeenCalled(); // 補池不碰佇列(worker 到點才排)
+    expect(result.current.toastMessage).toContain('已補 2 篇進池');
+  });
+
+  it('池滿:回 -1、用可行動的專屬提示(不收斂成通用失敗),游標不推進', async () => {
+    await connected();
+    vi.mocked(listPool).mockResolvedValue({ ok: true, data: { items: [], size: 0, limit: 120 } });
+    vi.mocked(addPoolItems).mockResolvedValue({ ok: false, code: 'pool_full' });
+    vi.mocked(generateJournalPost).mockResolvedValue({ ok: true, text: '會被拒的貼文' });
+    const { result } = renderHook(() => useAppStore());
+    await act(async () => {});
+    act(() =>
+      result.current.updateAutoPipeline({
+        enabled: true,
+        mode: 'cloud-rule',
+        source: 'diary-ai',
+        horizonDays: 1,
+      }),
+    );
+    act(() => result.current.setGeminiKey('AQ.p4-key-full'));
+    act(() => result.current.addDiaryEntry({ date: '2026-12-05', title: '', body: '素材'.repeat(40) }));
+
+    let n = -99;
+    await act(async () => {
+      n = await result.current.fillPool();
+    });
+    expect(n).toBe(-1);
+    expect(result.current.toastMessage).toContain('內容池已滿');
+    expect(result.current.autoPipeline.usedJournalDates).toEqual([]); // 沒進池就不算用過
+  });
+
+  it('worker 只收了一部分:游標只推進 added 筆(剩下的素材下次還能用)', async () => {
+    await connected();
+    vi.mocked(listPool).mockResolvedValue({ ok: true, data: { items: [], size: 0, limit: 120 } });
+    vi.mocked(addPoolItems).mockResolvedValue({ ok: true, data: { added: 1, size: 1, limit: 120 } });
+    vi.mocked(generateJournalPost).mockResolvedValue({ ok: true, text: '部分成功' });
+    const { result } = renderHook(() => useAppStore());
+    await act(async () => {});
+    act(() =>
+      result.current.updateAutoPipeline({
+        enabled: true,
+        mode: 'cloud-rule',
+        source: 'diary-ai',
+        horizonDays: 2,
+      }),
+    );
+    act(() => result.current.setGeminiKey('AQ.p4-key-partial'));
+    act(() => result.current.addDiaryEntry({ date: '2026-12-04', title: '', body: '較舊素材'.repeat(30) }));
+    act(() => result.current.addDiaryEntry({ date: '2026-12-05', title: '', body: '較新素材'.repeat(30) }));
+
+    let n = -99;
+    await act(async () => {
+      n = await result.current.fillPool();
+    });
+    expect(n).toBe(1);
+    expect(result.current.autoPipeline.usedJournalDates).toEqual(['2026-12-05']);
+    expect(result.current.toastMessage).toContain('已補 1 篇進池');
+  });
+
+  it('讀不到池就不生成(避免白燒 Gemini 配額):回 -1 並誠實提示', async () => {
+    await connected();
+    vi.mocked(listPool).mockResolvedValue({ ok: false, code: 'network' });
+    const { result } = renderHook(() => useAppStore());
+    await act(async () => {});
+    act(() =>
+      result.current.updateAutoPipeline({ enabled: true, mode: 'cloud-rule', source: 'diary-ai' }),
+    );
+    act(() => result.current.setGeminiKey('AQ.p4-key-netfail'));
+    act(() => result.current.addDiaryEntry({ date: '2026-12-05', title: '', body: '素材'.repeat(40) }));
+
+    let n = -99;
+    await act(async () => {
+      n = await result.current.fillPool();
+    });
+    expect(n).toBe(-1);
+    expect(result.current.toastMessage).toContain('讀取內容池失敗');
+    expect(generateJournalPost).not.toHaveBeenCalled();
+  });
+
+  it('規則寫入:帶上瀏覽器時區偏移(worker 只做純算術);invalid_time 用專屬提示', async () => {
+    await connected();
+    const { result } = renderHook(() => useAppStore());
+    await act(async () => {});
+    act(() => result.current.updateAutoPipeline({ time: '08:30', mode: 'cloud-rule' }));
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.saveCloudRule(true);
+    });
+    expect(ok).toBe(true);
+    const sent = vi.mocked(savePostingRule).mock.calls[0][0];
+    expect(sent.enabled).toBe(true);
+    expect(sent.platform).toBe('threads');
+    expect(sent.time).toBe('08:30');
+    expect(sent.tzOffsetMinutes).toBe(new Date().getTimezoneOffset());
+    expect(result.current.toastMessage).toContain('無人值守');
+
+    vi.mocked(savePostingRule).mockResolvedValueOnce({ ok: false, code: 'invalid_time' });
+    await act(async () => {
+      ok = await result.current.saveCloudRule(true);
+    });
+    expect(ok).toBe(false);
+    expect(result.current.toastMessage).toContain('時間格式');
   });
 });

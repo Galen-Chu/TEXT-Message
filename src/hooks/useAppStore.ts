@@ -3,6 +3,7 @@ import { useDrive } from './useDrive';
 import { useFacebookProxy } from './useFacebookProxy';
 import { useGmail } from './useGmail';
 import { useLinkedInProxy } from './useLinkedInProxy';
+import { useCloudPipeline } from './useCloudPipeline';
 import { useThreadsProxy } from './useThreadsProxy';
 import { useYoutube } from './useYoutube';
 import {
@@ -31,6 +32,7 @@ import {
   PIPELINE_COPY,
   PLATFORM_LIST,
   PLATFORM_META,
+  POOL_MAX_ADD,
   ROLE_OPTIONS,
   SCHEDULE_COPY,
   STORAGE_COPY,
@@ -140,6 +142,8 @@ import {
   maxDate,
   needsTopUp,
   pickRotated,
+  pipelineMode,
+  poolTopUpCount,
   queuedLocalDates,
   remainingDays,
   tomorrowISO,
@@ -280,6 +284,7 @@ export function useAppStore() {
   const facebookProxy = useFacebookProxy();
   const linkedinProxy = useLinkedInProxy();
   const drive = useDrive();
+  const cloudPipeline = useCloudPipeline();
 
   const [activeTab, setActiveTab] = useState<Tab>('dashboard');
   const [demoEmails] = useState<Email[]>(initialEmails);
@@ -1376,11 +1381,134 @@ export function useAppStore() {
     showToast(NOTES_COPY.appliedToast);
   };
 
-  // ---- 自動發文管線 P1(PIPELINE-PLAN 架構 1,2026-10-15;前端批次預排)----
+  // ---- 自動發文管線(PIPELINE-PLAN;2026-10-15 架構 1、2026-12-08 架構 2)----
   // 冪等鐵則(PIPELINE-PLAN §7 風險表):補糧前必先 GET /api/queue 比對 pending 日期,
   // 略過已排——否則每次開站都補會同一天排到多筆。時間一律本機時區(見 utils/pipeline)。
+  //
+  // 兩個交付模式(`autoPipeline.mode`,P4)**互斥**——同時跑會在同一天各排一篇=重複發文:
+  //  - 'prefill'(架構 1,預設/舊資料)= topUpPipeline:逐日預排到雲端佇列,每天一筆看得到日期。
+  //  - 'cloud-rule'(架構 2)= fillPool:只把生成好的成品送進 worker 內容池,
+  //    worker 依規則每天到點自己取一篇排進佇列(無人**發佈**;生成仍只在瀏覽器)。
+  // 兩者共用素材選取(selectPipelineMaterial)與 Gemini 生成(generatePostsFromEntries)。
   const updateAutoPipeline = (patch: Partial<AutoPipeline>) => {
     setAutoPipeline((p) => ({ ...p, ...patch }));
+  };
+
+  /**
+   * 素材選取(兩個模式共用):依 source 取 AI 素材或文庫範本。
+   * 前置不符時**已經 toast 過**,只把回傳碼帶回去(沿用 P1/P2 的語意):
+   * -3=前置不符(缺 key/缺日誌 Doc/讀取失敗/格式不符)、-2=無可用範本、0=素材用盡的誠實停止。
+   */
+  const selectPipelineMaterial = async (
+    count: number,
+  ): Promise<
+    | { ok: true; kind: 'ai'; entries: DiaryJournalEntry[] }
+    | { ok: true; kind: 'templates'; picked: Template[]; nextUsedIds: string[] }
+    | { ok: false; code: number }
+  > => {
+    if (autoPipeline.source === 'journal-ai') {
+      if (!geminiKey) {
+        showToast(PIPELINE_COPY.needKeyToast);
+        return { ok: false, code: -3 };
+      }
+      if (!autoPipeline.journalFileId) {
+        showToast(PIPELINE_COPY.needJournalToast);
+        return { ok: false, code: -3 };
+      }
+      const journalDoc = drive.docs.find((d) => d.id === autoPipeline.journalFileId);
+      if (!journalDoc) {
+        showToast(PIPELINE_COPY.needJournalToast);
+        return { ok: false, code: -3 };
+      }
+      let journalRaw: string;
+      try {
+        journalRaw = await drive.previewText(journalDoc); // 純文字匯出,用完即棄(§3.4:絕不落地)
+      } catch {
+        showToast(PIPELINE_COPY.driveReadFailedToast);
+        return { ok: false, code: -3 };
+      }
+      const entries = parseJournal(journalRaw);
+      if (!entries.length) {
+        showToast(PIPELINE_COPY.journalFormatToast);
+        return { ok: false, code: -3 };
+      }
+      const picked = pickJournalEntries(entries, {
+        today: toISODate(new Date()),
+        usedDates: autoPipeline.usedJournalDates,
+        count,
+      });
+      if (!picked.length) {
+        showToast(PIPELINE_COPY.journalEmptyToast);
+        return { ok: false, code: 0 }; // 素材用盡=誠實停止(不湊數)
+      }
+      return { ok: true, kind: 'ai', entries: picked };
+    }
+
+    // 管線 A(DIARY-PLAN P2 路徑 A,2026-11-25):本機日記為素材——免 Drive 連線(素材
+    // 在本機)、免日誌 Doc;usedJournalDates 與 Drive 日誌源共用游標(選料單位都是日期)
+    if (autoPipeline.source === 'diary-ai') {
+      if (!geminiKey) {
+        showToast(PIPELINE_COPY.needKeyToast);
+        return { ok: false, code: -3 };
+      }
+      const entries = diaryToJournalEntries(diaryEntries);
+      if (!entries.length) {
+        showToast(PIPELINE_COPY.needDiaryToast);
+        return { ok: false, code: -3 };
+      }
+      const picked = pickJournalEntries(entries, {
+        today: toISODate(new Date()),
+        usedDates: autoPipeline.usedJournalDates,
+        count,
+      });
+      if (!picked.length) {
+        showToast(PIPELINE_COPY.diaryEmptyToast);
+        return { ok: false, code: 0 };
+      }
+      return { ok: true, kind: 'ai', entries: picked };
+    }
+
+    const pool = (
+      autoPipeline.sourceCategory && autoPipeline.sourceCategory !== '全部'
+        ? copyTemplates.filter((t) => t.category === autoPipeline.sourceCategory)
+        : copyTemplates
+    ).filter((t) => t.text.trim());
+    if (!pool.length) return { ok: false, code: -2 }; // 無可用範本(誠實提示,不排)
+    const { picked, nextUsedIds } = pickRotated(pool, autoPipeline.usedTemplateIds, count);
+    return { ok: true, kind: 'templates', picked, nextUsedIds };
+  };
+
+  /**
+   * AI 素材 → Gemini 逐條生成貼文成品(兩個模式共用)。
+   * 風格參照=best-effort(維護者拍板「Drive 連線成敗都照生成,成功率優先」):
+   * getDriveStyleSampleTexts 在未連線時 toast 後回 [],生成照走(無風格參照)。
+   * 失敗即停,**半成品照用**(風險 5):已生成的留下,失敗之後的不試。
+   * 回傳成品文字與其素材日期(同序)——呼叫端據此推進 usedJournalDates 游標。
+   */
+  const generatePostsFromEntries = async (
+    picked: DiaryJournalEntry[],
+    limit: number,
+  ): Promise<Array<{ text: string; date: string }>> => {
+    const styleSamples = driveStyleEnabled ? await getDriveStyleSampleTexts() : [];
+    const out: Array<{ text: string; date: string }> = [];
+    for (const entry of picked) {
+      const r = await generateJournalPost({
+        apiKey: geminiKey,
+        entryTitle: entry.title,
+        entryBody: entry.body,
+        moodHint: entry.mood,
+        styleSamples,
+        limit,
+      });
+      if (!r.ok) {
+        showToast(GEMINI_ERROR_COPY[r.code] ?? GEMINI_ERROR_COPY.unknown);
+        break;
+      }
+      const text =
+        charCount(r.text) > limit ? Array.from(r.text).slice(0, limit).join('') : r.text;
+      out.push({ text, date: entry.date });
+    }
+    return out;
   };
 
   /**
@@ -1413,47 +1541,22 @@ export function useAppStore() {
         }
         return 0;
       }
-      const pool = (
-        autoPipeline.sourceCategory && autoPipeline.sourceCategory !== '全部'
-          ? copyTemplates.filter((t) => t.category === autoPipeline.sourceCategory)
-          : copyTemplates
-      ).filter((t) => t.text.trim());
+      // 素材選取(硬前置不符 → 已誠實提示,不退回範本偷跑)
+      const material = await selectPipelineMaterial(plan.length);
+      if (!material.ok) return material.code;
 
-      // P2(D2 主體)與管線 A(2026-11-25):journal-ai(Drive 日誌)與 diary-ai(本機日記)
-      // 共用「AI 素材 → Gemini 生成 → 逐日排程」迴圈;硬前置不符 → 誠實提示,不退回範本偷跑。
-      // 風格參照=best-effort(維護者拍板「Drive 連線成敗都照生成,排程成功率優先」):
-      // getDriveStyleSampleTexts 在未連線時 toast 後回 [],生成照走(無風格參照)。
-      const fillFromAiSource = async (picked: DiaryJournalEntry[]): Promise<number> => {
-        const styleSamples = driveStyleEnabled ? await getDriveStyleSampleTexts() : [];
-        const limit = PLATFORM_META.threads.limit;
+      if (material.kind === 'ai') {
+        const generated = await generatePostsFromEntries(
+          material.entries,
+          PLATFORM_META.threads.limit,
+        );
         let scheduled = 0;
         const usedDates = [...autoPipeline.usedJournalDates];
-        for (let i = 0; i < picked.length; i++) {
-          const entry = picked[i];
-          const target = plan[i];
-          const r = await generateJournalPost({
-            apiKey: geminiKey,
-            entryTitle: entry.title,
-            entryBody: entry.body,
-            moodHint: entry.mood,
-            styleSamples,
-            limit,
-          });
-          if (!r.ok) {
-            if (r.code === 'quota') {
-              showToast(GEMINI_ERROR_COPY.quota);
-            } else {
-              showToast(GEMINI_ERROR_COPY[r.code] ?? GEMINI_ERROR_COPY.unknown);
-            }
-            break; // 半成品照排(風險5):已成功的留下,失敗之後的不試
-          }
-          if (charCount(r.text) > limit) {
-            r.text = `${Array.from(r.text).slice(0, limit).join('')}`;
-          }
-          const q = await threadsProxy.schedule(r.text, target.publishAt);
+        for (let i = 0; i < generated.length; i++) {
+          const q = await threadsProxy.schedule(generated[i].text, plan[i].publishAt);
           if (q?.ok) {
             scheduled += 1;
-            usedDates.push(entry.date); // 只有成功排程才標記已用
+            usedDates.push(generated[i].date); // 只有成功排程才標記已用
           }
         }
         if (scheduled > 0) {
@@ -1470,79 +1573,11 @@ export function useAppStore() {
         }
         await threadsProxy.loadQueue();
         return scheduled;
-      };
-
-      if (autoPipeline.source === 'journal-ai') {
-        if (!geminiKey) {
-          showToast(PIPELINE_COPY.needKeyToast);
-          return -3;
-        }
-        if (!autoPipeline.journalFileId) {
-          showToast(PIPELINE_COPY.needJournalToast);
-          return -3;
-        }
-        const journalDoc = drive.docs.find((d) => d.id === autoPipeline.journalFileId);
-        if (!journalDoc) {
-          showToast(PIPELINE_COPY.needJournalToast);
-          return -3;
-        }
-        let journalRaw: string;
-        try {
-          journalRaw = await drive.previewText(journalDoc); // 純文字匯出,用完即棄(§3.4:絕不落地)
-        } catch {
-          showToast(PIPELINE_COPY.driveReadFailedToast);
-          return -3;
-        }
-        const entries = parseJournal(journalRaw);
-        if (!entries.length) {
-          showToast(PIPELINE_COPY.journalFormatToast);
-          return -3;
-        }
-        const picked = pickJournalEntries(entries, {
-          today: toISODate(new Date()),
-          usedDates: autoPipeline.usedJournalDates,
-          count: plan.length,
-        });
-        if (!picked.length) {
-          showToast(PIPELINE_COPY.journalEmptyToast);
-          return 0; // 素材用盡=誠實停止(不湊數);游標照推進
-        }
-        return fillFromAiSource(picked);
       }
 
-      // 管線 A(DIARY-PLAN P2 路徑 A,2026-11-25):本機日記為素材——免 Drive 連線(素材
-      // 在本機)、免日誌 Doc;usedJournalDates 與 Drive 日誌源共用游標(選料單位都是日期)
-      if (autoPipeline.source === 'diary-ai') {
-        if (!geminiKey) {
-          showToast(PIPELINE_COPY.needKeyToast);
-          return -3;
-        }
-        const entries = diaryToJournalEntries(diaryEntries);
-        if (!entries.length) {
-          showToast(PIPELINE_COPY.needDiaryToast);
-          return -3;
-        }
-        const picked = pickJournalEntries(entries, {
-          today: toISODate(new Date()),
-          usedDates: autoPipeline.usedJournalDates,
-          count: plan.length,
-        });
-        if (!picked.length) {
-          showToast(PIPELINE_COPY.diaryEmptyToast);
-          return 0; // 素材用盡=誠實停止(不湊數)
-        }
-        return fillFromAiSource(picked);
-      }
-
-      if (!pool.length) return -2; // 無可用範本(誠實提示,不排)
-      const { picked, nextUsedIds } = pickRotated(
-        pool,
-        autoPipeline.usedTemplateIds,
-        plan.length,
-      );
       let scheduled = 0;
-      for (let i = 0; i < picked.length; i++) {
-        const r = await threadsProxy.schedule(picked[i].text, plan[i].publishAt);
+      for (let i = 0; i < material.picked.length; i++) {
+        const r = await threadsProxy.schedule(material.picked[i].text, plan[i].publishAt);
         if (r?.ok) scheduled += 1;
       }
       if (scheduled > 0) {
@@ -1552,9 +1587,9 @@ export function useAppStore() {
           ...p,
           queuedThrough: done,
           lastFilledAt: Date.now(),
-          usedTemplateIds: nextUsedIds,
+          usedTemplateIds: material.nextUsedIds,
         }));
-        showToast(`自動管線已排 ${scheduled} 天(至 ${done})`);
+        showToast(PIPELINE_COPY.fillDoneToast(scheduled, done));
       } else {
         showToast(PIPELINE_COPY.fillFailedToast);
       }
@@ -1565,6 +1600,115 @@ export function useAppStore() {
     }
   };
 
+  /**
+   * 補池(架構 2 / P4):把生成好的貼文成品送進 worker 內容池——worker 到點自己取一篇排進佇列。
+   * 與 topUpPipeline **互斥**(見上方分模式說明),由 `autoPipeline.mode` 決定走哪條。
+   * 回傳補了幾筆;-1=前置不符/忙碌/寫入失敗,-2/-3/0 同 topUpPipeline 的語意。
+   * 冪等:補幾筆由「想備的天數 − 池內現有」算出(poolTopUpCount),池裡還在的就是備糧,不重複備。
+   */
+  const fillPool = async (): Promise<number> => {
+    if (pipelineBusyRef.current) return -1;
+    if (!autoPipeline.enabled || !BACKEND_ENABLED) return -1;
+    if (threadsProxy.status !== 'connected') return -1;
+    pipelineBusyRef.current = true;
+    try {
+      // 存量一定要用 loadPool 的**回傳值**:同一個 async 流程裡讀 state 會讀到舊值
+      const snapshot = await cloudPipeline.loadPool();
+      if (!snapshot) {
+        showToast(PIPELINE_COPY.poolReadFailedToast);
+        return -1;
+      }
+      const count = poolTopUpCount({
+        horizonDays: autoPipeline.horizonDays,
+        size: snapshot.size,
+        limit: snapshot.limit,
+        maxPerAdd: POOL_MAX_ADD,
+      });
+      if (count <= 0) {
+        showToast(PIPELINE_COPY.poolEnoughToast(snapshot.size));
+        return 0;
+      }
+      const material = await selectPipelineMaterial(count);
+      if (!material.ok) return material.code;
+
+      const platform = autoPipeline.platform;
+      const texts: string[] = [];
+      const dates: string[] = []; // AI 來源的素材日期(與 texts 同序;範本來源留空)
+      if (material.kind === 'ai') {
+        for (const g of await generatePostsFromEntries(
+          material.entries,
+          PLATFORM_META[platform].limit,
+        )) {
+          texts.push(g.text);
+          dates.push(g.date);
+        }
+      } else {
+        for (const t of material.picked) texts.push(t.text);
+      }
+      if (!texts.length) {
+        showToast(PIPELINE_COPY.fillFailedToast);
+        return 0;
+      }
+      const r = await cloudPipeline.addToPool({ texts, platform, source: autoPipeline.source });
+      if (!r) return -1; // 連點被同步鎖忽略(呼叫端靜默返回,不視為錯誤)
+      if (!r.ok) {
+        showToast(
+          r.code === 'pool_full' ? PIPELINE_COPY.poolFullToast : PIPELINE_COPY.poolAddFailedToast,
+        );
+        return -1;
+      }
+      const added = r.data.added;
+      if (added <= 0) {
+        showToast(PIPELINE_COPY.fillFailedToast);
+        return 0;
+      }
+      setAutoPipeline((p) => ({
+        ...p,
+        lastFilledAt: Date.now(),
+        // 游標只推進「真的進了池」的那幾筆(worker 會跳過不合法的文字);
+        // queuedThrough 刻意不動——這個模式沒有「排到哪天」,發幾天由池存量決定
+        usedJournalDates: dates.length
+          ? [...p.usedJournalDates, ...dates.slice(0, added)]
+          : p.usedJournalDates,
+        usedTemplateIds: material.kind === 'templates' ? material.nextUsedIds : p.usedTemplateIds,
+      }));
+      showToast(PIPELINE_COPY.poolFilledToast(added, r.data.size));
+      return added;
+    } finally {
+      pipelineBusyRef.current = false;
+    }
+  };
+
+  /** 啟用/停用雲端規則(平台與時間取管線設定當下值;worker 只做純算術,時區由瀏覽器給)。 */
+  const saveCloudRule = async (enabled: boolean): Promise<boolean> => {
+    const r = await cloudPipeline.saveRule({
+      enabled,
+      platform: autoPipeline.platform,
+      time: autoPipeline.time,
+    });
+    if (!r) return false; // 連點被同步鎖忽略
+    if (!r.ok) {
+      showToast(
+        r.code === 'invalid_time' ? PIPELINE_COPY.ruleInvalidTimeToast : PIPELINE_COPY.ruleFailedToast,
+      );
+      return false;
+    }
+    showToast(PIPELINE_COPY.ruleSavedToast(enabled));
+    return true;
+  };
+
+  /** 從池內刪一篇(誤生成的成品不該被 worker 發出去)。 */
+  const removePoolItem = async (itemId: string) => {
+    const r = await cloudPipeline.removeFromPool(itemId);
+    if (r?.ok) showToast(PIPELINE_COPY.poolRemovedToast);
+  };
+
+  /** 清空池(呼叫端負責確認 Modal——清掉的成品不可再生)。 */
+  const clearPool = async () => {
+    const r = await cloudPipeline.clearPool();
+    if (r?.ok) showToast(PIPELINE_COPY.poolClearedToast(r.data.removed));
+  };
+
   // 開站補糧(架構 1 的「週期性」):管線開啟且後端/Threads 就緒時掛載即補一次;
   // 未就緒(未連 Threads)不報錯——Settings 卡會誠實顯示前置狀態。
   const pipelineBootRef = useRef(false);
@@ -1573,7 +1717,9 @@ export function useAppStore() {
     pipelineBootRef.current = true;
     if (!autoPipeline.enabled || !BACKEND_ENABLED) return;
     if (threadsProxy.status === 'connected') {
-      void topUpPipeline();
+      // 兩模式互斥:cloud-rule 只補池,prefill 只預排佇列(同時跑=同一天重複發文)
+      if (pipelineMode(autoPipeline) === 'cloud-rule') void fillPool();
+      else void topUpPipeline();
     }
     // 僅掛載一次;topUp 內部閉包讀掛載當下的設定(補糧後的變更下次掛載/手動補糧生效)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2135,21 +2281,42 @@ export function useAppStore() {
     autoPipeline,
     updateAutoPipeline,
     topUpPipeline,
-    /** 明天(本機)的雲端管線預排預覽(無=未排);Dashboard「明天要發什麼」用。 */
+    /** 交付模式(架構 2 / P4):舊資料與未設定一律 'prefill'(既有行為)。 */
+    pipelineModeValue: pipelineMode(autoPipeline),
+    cloudPipeline,
+    fillPool,
+    saveCloudRule,
+    removePoolItem,
+    clearPool,
+    /**
+     * 明天(本機)的雲端管線預排預覽(無=未排);Dashboard「明天要發什麼」用。
+     * cloud-rule 模式沒有「明天那一筆」——worker 到點才會從池裡取,所以顯示池內第一篇
+     * (FIFO=下次到點就是它);池是空的即 null,Dashboard 會顯示「沒有自動排程」。
+     */
     pipelineTomorrowPreview: (() => {
+      if (pipelineMode(autoPipeline) === 'cloud-rule') {
+        const next = cloudPipeline.pool[0];
+        return next ? { text: next.text } : null;
+      }
       const tomorrow = tomorrowISO();
       const item = threadsProxy.queue.find(
         (i) => i.status === 'pending' && toISODate(new Date(i.publishAt)) === tomorrow,
       );
       return item ? { text: item.text } : null;
     })(),
-    /** 管線存量天數(queuedThrough 距今天;0=未排)。 */
-    pipelineRemainingDays: remainingDays(autoPipeline.queuedThrough, toISODate(new Date())),
-    /** 低水位(存量 ≤3 天)。 */
-    pipelineLowWater: needsTopUp({
-      queuedThrough: autoPipeline.queuedThrough,
-      today: toISODate(new Date()),
-    }),
+    /** 管線存量天數:prefill=queuedThrough 距今天;cloud-rule=池內篇數(一天一篇)。 */
+    pipelineRemainingDays:
+      pipelineMode(autoPipeline) === 'cloud-rule'
+        ? cloudPipeline.poolSize
+        : remainingDays(autoPipeline.queuedThrough, toISODate(new Date())),
+    /** 低水位(存量 ≤3 天);cloud-rule 以池存量判斷,但還沒讀到池之前不亂報警。 */
+    pipelineLowWater:
+      pipelineMode(autoPipeline) === 'cloud-rule'
+        ? cloudPipeline.poolLoaded && cloudPipeline.poolSize <= 3
+        : needsTopUp({
+            queuedThrough: autoPipeline.queuedThrough,
+            today: toISODate(new Date()),
+          }),
     keepLocalOverwriteCloud,
     sendToMediaMessage,
     familyPendingCount,

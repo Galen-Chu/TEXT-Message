@@ -143,6 +143,15 @@ export interface AutoPipeline {
   usedJournalDates: string[]; // 'YYYY-MM-DD'[],選料游標;只有日期(P2 使用)
   sourceCategory?: string; // templates 來源的分類篩選
   usedTemplateIds: string[]; // 範本輪替游標
+  /**
+   * 交付模式(架構 2 / P4,2026-12-08;**選用欄位**——舊資料與舊備份無此欄=`'prefill'`,
+   * 即既有行為不變):
+   * - `'prefill'`(架構 1)=前端逐日預排到雲端佇列,每天一筆有日期的 pending 項目。
+   * - `'cloud-rule'`(架構 2)=前端補「內容池」,worker 依週期規則每天自己取一筆發
+   *   ——**無人值守發佈**,但生成仍只在瀏覽器(Gemini 金鑰不離開瀏覽器),池見底仍要開站補。
+   * 兩者**互斥**:同時開會在同一天各排一篇=重複發文。
+   */
+  mode?: 'prefill' | 'cloud-rule';
 }
 
 export interface PlatformMeta {

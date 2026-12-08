@@ -41,6 +41,10 @@ export interface LibraryPayload {
  * (每個瀏覽器安裝一份),enabled 跨機還原會雙機各自補糧=同日重複發文;queuedThrough
  * 帶到佇列為空的新機會誤判「已排到那天」而漏發。這三欄屬機器本地狀態,不隨備份漫遊;
  * usedJournalDates/usedTemplateIds 則跨機共用(素材去重本來就該全域一份)。
+ *
+ * **`mode` 也刻意排除**(架構 2 / P4,2026-12-08):交付模式只有搭配 worker 端的規則與
+ * 內容池才有意義,而那兩者都按 installId 分帳、永遠不隨備份漫遊——還原到另一台機器會
+ * 顯示「無人值守」卻沒有規則也沒有池。同 enabled 的理由:這是機器本地狀態。
  */
 export interface PipelineSettings {
   platform: PlatformKey;

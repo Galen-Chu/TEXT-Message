@@ -113,7 +113,12 @@ cd worker && npx wrangler dev      # http://localhost:8787
 | POST | `/api/library/save` | 文庫雲端備份:存瀏覽器加密之密文 `{codeId, data, iv, savedAt}`(方案 A,見 §9;worker 不解析內容) |
 | POST | `/api/library/load` | 取回密文 blob `{codeId}` → `{v, data, iv, savedAt}` |
 | POST | `/api/queue/cancel` | 取消未發佈項目 `{installId, itemId}` |
-| cron | 每小時整點(`0 */1 * * *`,2026-09-08 維護者調整) | 發佈到期項目(整點批次);失敗指數退避(60s→2m→4m,上限 3 次後標記 failed)。**勿改回每分鐘**:KV 免費方案 list 上限 1,000 次/日,每分鐘掃描(1,440/日)會超額,隔夜排程將失敗;若需分鐘級精度改「佇列旗標鍵」設計 |
+| GET | `/api/rule?install=<id>` | 無人值守週期規則(架構 2 / P4,2026-12-09)→ `{rule}`(未設定=`null`,見 §11) |
+| POST | `/api/rule` | 設定規則 `{installId, enabled, platform?, time, tzOffsetMinutes}`;`time` 非 `HH:MM` 回 400 `invalid_time`、時區偏移超出 ±14 小時回 400 `invalid_timezone` |
+| GET | `/api/pool?install=<id>` | 內容池 → `{items, size, limit}`;**FIFO**:`items[0]` 就是下次到點要發的那篇 |
+| POST | `/api/pool/add` | 補池 `{installId, texts[], platform?, source?}` → `{added, size, limit}`;池滿回 409 `pool_full`、單次超過 30 筆回 400 `too_many`;單筆超出平台字數上限會被跳過(故 `added` 可能小於 `texts.length`) |
+| POST | `/api/pool/remove` | 刪一筆或清空 `{installId, itemId}` / `{installId, all:true}` → `{removed, size}` |
+| cron | 每小時整點(`0 */1 * * *`,2026-09-08 維護者調整) | ①**先物化無人值守規則**(2026-12-09):到點的規則從池裡取第一筆、寫成當天的 `pending` 佇列項目(見 §11)②發佈到期項目(整點批次);失敗指數退避(60s→2m→4m,上限 3 次後標記 failed)③清掃過期終局項目(30 天 TTL 上線前的舊鍵)。**勿改回每分鐘**:KV 免費方案 list 上限 1,000 次/日,每分鐘掃描(1,440/日)會超額,隔夜排程將失敗;若需分鐘級精度改「佇列旗標鍵」設計 |
 
 ## 與前端對接(2026-09-03 前端串接已完成)
 
@@ -331,3 +336,72 @@ CORS:僅放行 `FRONTEND_URL` 的 origin。`installId` 為前端產生並持久�
 2. `cd worker && npx wrangler deploy`(**無新增 secrets**;本批有改 `worker/`,部署後在 `docs/DEPLOYS.md` 加一列);
 3. 前端 Social 頁 →「💬 Threads 留言」卡 → 若顯示「需要重新連接」即點該鈕**重新授權一次**(補 scope);
 4. 驗收:在自己的 Threads 貼文下用另一個帳號留言 → 按「重新讀取」應出現該留言,且顯示「已掃描最近 N 篇貼文」。
+
+## 11. 無人值守發文(PIPELINE 架構 2 / P4,2026-12-09)
+
+**定位**:架構 1(前端預排)要開站才會把貼文排進佇列;架構 2 把「哪天該發」交給 worker 側的**週期規則**,貼文則先存在**內容池**裡,cron 到點自己取一篇。**前端兩個模式並存且互斥**(`autoPipeline.mode`:`'prefill' | 'cloud-rule'`),切換只改前端設定、不動 worker 資料。
+
+> **紅線零修訂,但要講清楚界線**:池裡存的是**瀏覽器已生成好的貼文成品文字**,落在「後端僅接收排程貼文內容與平台 token」之內。Gemini 金鑰永遠不離開瀏覽器 → worker **不能生成內容** → 架構 2 是「無人**發佈**」而不是「無人生成」:**池見底還是得開站補池**,UI 必須誠實講這一點。
+
+### 11.1 架構:cron 只「物化」,不直接發佈
+
+```
+瀏覽器(補池)
+  → POST /api/pool/add {installId, texts[], platform, source}
+      → KV pool:<installId>:<createdAt 補零 14 位>:<id>
+
+cron(每小時整點)
+  → materializeRules(env, now)
+      → listRules()                       KV rule:*
+      → ruleDueDate(rule, now)            到點且今天還沒產過?
+      → loadQueueItem(installId, 'rule-<YYYY-MM-DD>')   已存在 → 跳過(冪等)
+      → listPoolEntries() → entries[0]    FIFO:先補的先發(池空 → 今天跳過)
+      → deletePoolKey(next.key)           ① 先刪池
+      → saveQueueItem({id:'rule-<date>', status:'pending', publishAt: 當日規則時刻})  ② 再寫佇列
+      → saveRule({...rule, lastFiredDate, lastFiredAt})
+  → (接著跑既有到期掃描,把剛物化的這筆發出去)
+```
+
+**cron 刻意不直接呼叫平台 API**,而是物化成一筆 `pending` 佇列項目交給既有到期掃描。這樣免費繼承:token 刷新、指數退避重試(60s→2m→4m)、`applySuccess/applyFailure`、終局項目 30 天 TTL、前端「雲端佇列」卡的可見性與取消、以及 P3a 的 `publishedHistory` 回填。若 cron 自己發,以上每一項都得重寫一遍。
+
+### 11.2 三條鐵則(改這段程式前先讀)
+
+| 鐵則 | 為什麼 |
+| --- | --- |
+| **冪等靠決定性佇列 id**(`rule-<YYYY-MM-DD>`),不靠 `lastFiredDate` | 同一天重算出同一個 id,物化前先讀該鍵、存在即跳過。存在性檢查**不看 status**——已 `done` 的項目絕不會被覆寫回 `pending`(那正是重複發文的路徑)。`lastFiredDate` 只是顯示與快速跳過;寫它失敗不影響正確性(下一輪會由存在性檢查擋住,並補記一次) |
+| **順序:先刪池、再寫佇列**(寧漏不重) | 兩個 KV 寫入之間若中斷:先刪後寫=那篇掉了(漏一天),先寫後刪=那篇還在池裡、明天會再被取一次(**重複發同一篇**)。對發文產品而言漏發可補,重複發是公開的事故 |
+| **池空時不標記 `lastFiredDate`** | 當天補了池,下一個整點仍會把「今天這篇」發出去 |
+
+### 11.3 時區:存 offset,worker 只做純算術
+
+規則時間是**使用者本機**的 `HH:mm`,但 worker 跑在 UTC。Workers 有 `Intl`,然而 **Cloudflare 不公布 tzdata 版本**(且有第三方報告指其落後 IANA 數月),故刻意**不**在 worker 端做 IANA 時區換算:規則儲存前端 `Date.prototype.getTimezoneOffset()` 的值(UTC−本機,分鐘;台灣 UTC+8 = `-480`),worker 只用 `localParts`/`localEpoch` 兩個純算術函式。
+
+- **代價**:有 DST 的時區每年會偏一小時——落在產品本來就宣告的 **±60 分**精度內(cron 整點批次),故不建議把規則時間設在午夜前後一小時;台灣無 DST,無此問題。
+- **自動校正**:offset 由前端每次開站寫回規則。
+- `startDate` = 啟用當日的本機日期,**當天刻意不補發**,從隔天起算(人審窗口,同架構 1 的「從明天起」);已啟用中只改時間或平台會保留原 `startDate`,不必再等一天。
+
+### 11.4 錯誤碼對應
+
+| 情形 | HTTP | body |
+| --- | --- | --- |
+| `time` 非 `HH:MM` | 400 | `{error:'invalid_time'}` |
+| `tzOffsetMinutes` 非數字或超出 ±14 小時 | 400 | `{error:'invalid_timezone'}` |
+| 池已達 120 筆上限 | **409** | `{error:'pool_full', size}` |
+| 單次 `add` 超過 30 筆 | 400 | `{error:'too_many'}` |
+| `remove` 找不到該筆 | 404 | `{error:'not_found'}` |
+
+> 同 §10 的理由:`pool_full` 與 `invalid_time` 都是**可行動**的狀態,刻意不用 5xx(client 會把 5xx 收斂成 `unknown`),前端據此給專屬提示而非通用失敗。
+
+### 11.5 KV 用量與保留期
+
+- `rule:<installId>` 一個安裝一筆;`pool:<installId>:…` 上限 **120** 筆(約三個月量,防誤按連補)。
+- **兩者刻意都不設 TTL**:規則是長期設定,池裡是還沒發的成品(TTL 會把還沒輪到的貼文清掉)。池只由使用者刪除或 cron 取用而減少。
+- cron 的 list 次數不變(規則一次、池按安裝各一次,仍遠低於每日 1,000 次上限,見 §5)。
+
+### 11.6 啟用檢查表(維護者)
+
+1. `cd worker && npx wrangler deploy`(**無新增 secrets、無新 KV namespace**;本批有改 `worker/`,部署後在 `docs/DEPLOYS.md` 加一列);
+2. 前端排程頁 →「⚙️ 自動發文管線」卡 → 交付方式切「無人值守(worker 自動發)」;
+3. 先按「補糧進池」把池填起來(需 Gemini 金鑰 + 已連線 Threads),確認池列表出現項目;
+4. 按「啟用無人值守」設定規則 → 規則摘要應顯示每日時間與「從隔天起算」;
+5. 驗收:隔天該時間過後的整點,排程頁「雲端佇列」應出現一筆 id 為 `rule-<日期>` 的項目並轉為 `done`,同時池少一筆。

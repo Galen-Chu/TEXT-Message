@@ -18,6 +18,10 @@ export type BackendErrorCode =
   | 'scope_required'
   /** 平台唯讀 API 讀取失敗(非權限問題)。 */
   | 'read_failed'
+  /** 無人值守內容池已滿(架構 2 / P4,2026-12-08;可行動=先清池或等它發完)。 */
+  | 'pool_full'
+  /** 規則時間格式不符(同前批,使用者輸入造成,需如實傳到 UI)。 */
+  | 'invalid_time'
   | 'unknown';
 
 export type BackendResult<T> = { ok: true; data: T } | { ok: false; code: BackendErrorCode };
@@ -79,6 +83,8 @@ async function requestJson<T>(
       'publish_failed',
       'scope_required',
       'read_failed',
+      'pool_full',
+      'invalid_time',
     ];
     return {
       ok: false,
@@ -279,6 +285,118 @@ export function cancelThreadsQueueItem(opts: {
   return requestJson(
     `${opts.base}/api/queue/cancel`,
     jsonInit('POST', { installId: opts.installId, itemId: opts.itemId }),
+    opts.fetcher ?? fetch,
+  );
+}
+
+/**
+ * 無人值守發文:規則 + 內容池(架構 2 / P4,2026-12-08)。
+ * 紅線不變:池裡只有**瀏覽器生成好的貼文成品文字**,生成仍只在瀏覽器
+ * ——所以這是「無人**發佈**」,池見底仍要開站補。
+ */
+export interface PostingRuleView {
+  enabled: boolean;
+  platform: string;
+  /** 'HH:mm',本機時區。 */
+  time: string;
+  tzOffsetMinutes: number;
+  /** 啟用當日(本機 YYYY-MM-DD):當天不補發,從隔天起算。 */
+  startDate: string;
+  lastFiredDate?: string;
+  lastFiredAt?: number;
+}
+
+export interface PoolItemView {
+  id: string;
+  text: string;
+  createdAt: number;
+  source?: string;
+}
+
+export function getPostingRule(opts: {
+  base: string;
+  installId: string;
+  fetcher?: Fetcher;
+}): Promise<BackendResult<{ rule: PostingRuleView | null }>> {
+  return requestJson(
+    `${opts.base}/api/rule?install=${encodeURIComponent(opts.installId)}`,
+    jsonInit('GET'),
+    opts.fetcher ?? fetch,
+  );
+}
+
+/** 寫入規則。`tzOffsetMinutes` 一律由瀏覽器給(worker 不做 IANA 時區換算,見 worker/src/pipeline/rule.ts 檔頭)。 */
+export function savePostingRule(opts: {
+  base: string;
+  installId: string;
+  enabled: boolean;
+  platform: string;
+  time: string;
+  tzOffsetMinutes: number;
+  fetcher?: Fetcher;
+}): Promise<BackendResult<{ rule: PostingRuleView }>> {
+  return requestJson(
+    `${opts.base}/api/rule`,
+    jsonInit('POST', {
+      installId: opts.installId,
+      enabled: opts.enabled,
+      platform: opts.platform,
+      time: opts.time,
+      tzOffsetMinutes: opts.tzOffsetMinutes,
+    }),
+    opts.fetcher ?? fetch,
+  );
+}
+
+/** 列出內容池;**FIFO**——`items[0]` 就是下次規則到點要發的那篇。 */
+export function listPool(opts: {
+  base: string;
+  installId: string;
+  fetcher?: Fetcher;
+}): Promise<BackendResult<{ items: PoolItemView[]; size: number; limit: number }>> {
+  return requestJson(
+    `${opts.base}/api/pool?install=${encodeURIComponent(opts.installId)}`,
+    jsonInit('GET'),
+    opts.fetcher ?? fetch,
+  );
+}
+
+export function addPoolItems(opts: {
+  base: string;
+  installId: string;
+  texts: string[];
+  platform: string;
+  source?: string;
+  fetcher?: Fetcher;
+}): Promise<BackendResult<{ added: number; size: number; limit: number }>> {
+  return requestJson(
+    `${opts.base}/api/pool/add`,
+    jsonInit('POST', {
+      installId: opts.installId,
+      texts: opts.texts,
+      platform: opts.platform,
+      source: opts.source,
+    }),
+    opts.fetcher ?? fetch,
+  );
+}
+
+/** 刪池:給 `itemId` 刪一筆,`all: true` 清空。 */
+export function removePoolItems(opts: {
+  base: string;
+  installId: string;
+  itemId?: string;
+  all?: boolean;
+  fetcher?: Fetcher;
+}): Promise<BackendResult<{ removed: number; size: number }>> {
+  return requestJson(
+    `${opts.base}/api/pool/remove`,
+    jsonInit(
+      'POST',
+      opts.all
+        ? { installId: opts.installId, all: true }
+        : { installId: opts.installId, itemId: opts.itemId },
+    ),
     opts.fetcher ?? fetch,
   );
 }

@@ -42,13 +42,17 @@
 - 缺點:**會乾**——預排 N 天用完後若沒開 app 就停止發文。緩解=低水位提醒(剩 ≤3 天在 Dashboard 與側欄提示)
 - KV 成本:補一次糧 = N 筆寫入(免費方案 1,000 寫/日,無虞)
 
-### 架構 2:worker 側週期規則 + 內容池(二期以上,**未採用**)
+### 架構 2:worker 側週期規則 + 內容池(**2026-12-09 P4 已實作**,見 §6 實作記錄)
 
 ```
-新 KV:rule:<installId>  { time, platform, enabled, lastPostedDate }
-       pool:<installId>  [ {id, text}, … ]   ← 前端補,一次可補 30–90 筆
-cron 每小時整點:今天還沒發 && 到了規則時間 && 池裡有料 → 取一筆發、標記已用
+新 KV:rule:<installId>  { enabled, platform, time, tzOffsetMinutes, startDate, lastFiredDate? }
+       pool:<installId>:<createdAt>:<id>  { id, text, createdAt, source? }   ← 前端補,一次最多 30 筆
+cron 每小時整點:到了規則當天的時間 && 那天還沒物化 && 池裡有料
+               → 從池取最舊一篇,**物化成一筆 pending 佇列項目**(publishAt=當天規則時間)
+               → 既有到期掃描在同一次 cron 裡把它發出去
 ```
+
+**實作與上面這段原始構想的一個關鍵差異**:cron **不直接發佈**,而是「物化成佇列項目」交給既有到期掃描發。原因=這樣免費繼承既有的 token 刷新、指數退避、`applySuccess/Failure`、30 天 TTL、前端雲端佇列卡與 P3a 的 `publishedHistory` 回填——若另寫一條發佈路徑,以上七件事全得重做一遍且會各自長歪。
 
 - 優點:**真正無人值守**(只要池裡有料,幾個月不開 app 也會發)
 - 缺點:新增兩類 KV 資料 + 一塊 worker 排程邏輯;UI 要同時顯示「規則狀態」與「佇列狀態」兩套
@@ -218,7 +222,7 @@ autoPipeline: {
 | P1 | **管線骨架**(架構 1):`autoPipeline` 資料與 schema v2、`buildDailyPlan`/`needsTopUp`、冪等比對、補糧動作、低水位提醒、排程頁「自動管線已排到 X/X」、Dashboard「明天要發什麼」、預設關閉。來源先接**文庫範本輪替**(不依賴 Drive/AI,好測好驗) | 否 |
 | P2 | **日誌來源**(D2 主體):`parseJournal`/`pickJournalEntries`、日誌 Doc 選擇、Gemini 批次生成(沿用 `getDriveStyleSampleTexts` 風格參照)、日期工具按鈕、§3.4 的三項誠實標示 | 否 |
 | P3 ✅ | 風險 8、9 收尾:done 項目 TTL + 回填 `publishedHistory`(2026-12-07 完成,見下方實作記錄) | 是(TTL) |
-| P4(選) | 架構 2:worker rule+pool 無人值守;FB/LinkedIn 共用 | 是 |
+| P4 ✅ | 架構 2:worker rule+pool 無人值守(2026-12-09 完成,見下方實作記錄);FB/LinkedIn 共用 | 是 |
 | P5(選) | 發佈前 `threads_publishing_limit` 預檢與用量顯示 | 是 |
 
 P1/P2 刻意分開:P1 跑得起來才有東西可以驗冪等與時區,P2 再換上真實素材;若 P2 的 Drive/AI 路徑出問題,P1 的範本輪替仍是可用的 fallback(`source` 欄位保留兩種值就是為此)。
@@ -233,6 +237,18 @@ P1/P2 刻意分開:P1 跑得起來才有東西可以驗冪等與時區,P2 再換
 - **P3a(前端,風險 9)**:`src/services/backend/publishedBackfill.ts` 純函式 `backfillFromQueue(existing, items)`——**前端零新增請求、worker 零改動**:`/api/queue` 回傳的項目本來就帶 `status`/`text`/`publishAt`,載入佇列時把 done 項目補成 `SocialPost`。三個刻意設計:①**id 決定性**(`q-<itemId>`)→ 每次開站重讀佇列算出同一個 id,據此去重即冪等;②**再比一次內容**(`platform+date+trimmed content`)→ 人工「標記已發佈」記過的同一篇 id 不同碰不到第一層,不比會雙計;③**時間用 `publishAt`(預定時間)不是實際發佈時間**——`QueueItem` 沒有「完成時刻」欄位,改了要動 worker 資料形狀,而 cron 精度本來就 ±60 分(風險 10)、趨勢按天聚合,小時誤差不影響任何結論。接線在 `useAppStore` 一個 effect(watch `threadsProxy.queue`),**無新項目時回原陣列參照**——否則每次載入佇列都產生新陣列,持久化與 30 秒自動同步會被白白觸發。11 測 + store 2 測(含「拿掉 effect 即紅」「拿掉內容去重即紅」兩次 mutation 驗證)。
 - **誠實標示兩處**:趨勢面板(僅 `BACKEND_ENABLED`)「雲端佇列自動發佈的貼文會在開站讀取佇列時自動補進來;佇列只保留 30 天,超過一個月完全沒開站的那段補不回來」、雲端佇列卡「已發佈/失敗/取消的項目保留 30 天後自動清除;清除前會自動補進發文趨勢」。`TRENDS_COPY.note` 同步補「雲端佇列已發佈」。**保留期選 30 天不只為省 KV**:放長只是多幾十筆讀(代價極小),放短會讓回填窗口變窄,30 天 = 要整整一個月不開站才會漏。
 - 485 測(+19)/對比度 32 項/字體稽核/建置/E2E 14 全綠。**本批動了 `worker/`** → 需維護者 `wrangler deploy` 並在 `DEPLOYS.md` 記一列;該次部署會**一併帶上 2026-10-14 的 Threads 留言唯讀代讀**(至今未部署),故同時要在 Meta App 加 `threads_read_replies` 並重新連接 Threads 一次。TTL 只對**部署後新寫入**的項目生效,既有舊項目靠 cron 清掃補上。
+
+**2026-12-09 實作記錄(P4 完成,架構 2 無人值守)**:D1 當初把架構 2 留作後期的三個理由(worker 有待部署變更、要保人審窗口、補糧 UI 可複用)到此全數解除或轉為選項——留言代讀已於 12-08 隨 P3b 部署(`DEPLOYS.md` #9)、人審窗口改由「內容池看得見且可逐篇刪」承擔、補糧 UI 果然原封複用只改打別的端點。**兩模式並存且互斥**(`autoPipeline.mode`:`'prefill'` 預設 / `'cloud-rule'`),不是取代。
+
+- **cron 物化而非直接發佈**(§2 已記關鍵差異):`materializeRules(env, now)` 在 `scheduled()` **到期掃描之前**跑一次。每條規則 → `ruleDueDate(rule, now)` 算出「今天該不該物化」→ 讀 `ruleItemId(date)`(=`rule-<YYYY-MM-DD>`)確認那天還沒物化 → FIFO 取池內最舊一筆 → 寫佇列項目 → 更新 `lastFiredDate`。
+- **冪等=決定性 id + 存在性讀取**:佇列項目 id 寫死 `rule-<當地日期>`,所以同一天即使 cron 跑 24 次、或 `lastFiredDate` 因故沒寫進去,第二次都會讀到已存在的項目而跳過。`lastFiredDate` 只是顯示與快速跳過用,**不是冪等的依據**——把正確性押在「寫得成功的那個欄位」上,是這類排程最常見的壞法(一次寫入失敗就重複發文)。另一道:存在性檢查**不分狀態**——已 `done` 的 `rule-<date>` 也算物化過,絕不會把它覆寫回 `pending` 再發一次。
+- **順序鐵則「寧漏不重」**:先 `deletePoolKey` 再 `saveQueueItem`。兩步之間掛掉的話,那一篇從池裡消失而沒進佇列(漏一天);反過來寫則會變成「佇列有了、池裡還在」,下次到點再物化一次=**同一篇發兩遍**。漏一天的代價遠低於重複發文,且下一個整點的 cron 就會用池裡下一篇補上那天(若那天還沒過)。
+- **時區:規則存偏移量,worker 只做純算術**。Workers 有 `Intl`,但 Cloudflare **未公布 tzdata 版本與更新節奏**,把「哪天的幾點」這種會決定發文時刻的判斷押在未聲明的 runtime 資料上不划算。故 `tzOffsetMinutes` 由瀏覽器 `getTimezoneOffset()`(UTC−本機;UTC+8 = −480)在寫規則時一併存進 KV,worker 只做加減(`localParts`/`localEpoch`)。代價=**跨 DST 的時區每年會有一次 ±1 小時偏移**,而這落在已經誠實標示的 ±60 分 cron 精度(風險 10)之內;維護者所在的 UTC+8 無 DST,實際零影響。
+- **`mode` 不進備份投影**:理由同 `enabled`——規則與內容池都按 installId 分帳、永遠不隨備份漫遊,還原到另一台機器會顯示「無人值守」卻既無規則也無池。`payload.test.ts` 的 exact-shape `toEqual` 已把這個排除釘住(把 `mode` 加進投影即紅,已 mutation 驗證)。
+- **前端**:`useCloudPipeline`(鏡像 `useThreadsProxy`;`loadRule`/`loadPool` **回傳資料而不只是 setState**——補池前的存量判斷必須用回傳值,同一個 async 流程裡讀 state 會讀到重渲染前的舊值)、`fillPool`(存量=`poolTopUpCount(想備天數 − 池內現有,夾上池上限與單次 30 筆)`;生成與選料**完整複用** `selectPipelineMaterial`/`generatePostsFromEntries`——這兩支是本批從 `topUpPipeline` 抽出來的,prefill 路徑的每一句 toast 與回傳碼逐字保留)、`saveCloudRule`/`removePoolItem`/`clearPool`(清空走確認 Modal:池裡是已生成的成品,刪了不可再生)。排程頁管線卡新增「交付方式」chips + 雲端規則狀態 + 內容池列表(逐篇可刪)+ 四條誠實標示。
+- **誠實標示四條都是真限制**:①「無人值守」只指發佈不必開站——**生成仍只在瀏覽器**(Gemini 金鑰紅線),池見底還是得開站補糧;②worker 每小時醒一次,實際發佈與設定時間最多差 60 分;③規則與池綁這台瀏覽器的安裝識別碼、不隨備份漫遊;④到點池是空的就跳過那天(不發也不報錯)。
+- **紅線零修訂**:池裡是「排程貼文內容」(已在瀏覽器生成完的成品),落在既有紅線內——與 2026-10-14 的互動代讀不同,那次要修訂是因為多了「代讀」這個動作。
+- 549 測(+64:worker `rule` 19 / `pool` 7 / `materialize` 10 / `store/kv` +9、前端 `client` +7 / `utils/pipeline` +6 / store +6,payload 為改既有 exact-shape 案例故不增數)/對比度 32 項/字體稽核/建置/E2E 14 全綠。**閘門以 mutation 驗過兩條**:物化的順序鐵則(先刪池再寫佇列)與「游標只推進真的進了池的那幾筆」,拿掉即紅。管線卡在 `backendEnabled` 內 → demo build 不出現、E2E 不覆蓋(列入實機驗收)。**本批動了 `worker/`** → 需維護者 `wrangler deploy` 並在 `DEPLOYS.md` 記第 10 列。
 
 ## 7. 決議紀錄(D1–D6,2026-10-14 維護者拍板)
 

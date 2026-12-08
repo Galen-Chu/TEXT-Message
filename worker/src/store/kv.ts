@@ -9,6 +9,8 @@ import type { FacebookToken } from '../facebook/oauth';
 import type { LinkedInToken } from '../linkedin/oauth';
 import type { ThreadsToken } from '../threads/oauth';
 import { parseQueueItem, type QueueItem } from '../queue/due';
+import { RULE_PREFIX, parseRule, ruleKey, type PostingRule } from '../pipeline/rule';
+import { parsePoolItem, poolKey, poolPrefixFor, type PoolItem } from '../pipeline/pool';
 
 const TOKEN_PREFIX = 'token:threads:';
 const FB_TOKEN_PREFIX = 'token:facebook:';
@@ -158,4 +160,61 @@ export async function listQueueItems(kv: KvLike, prefix: string): Promise<QueueI
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
   return items;
+}
+
+// ---- 無人值守規則與內容池(架構 2 / P4,2026-12-08)----
+// 兩者都**不設 TTL**:規則是設定、池是使用者看得到的待發內容(靜默刪掉使用者以為還在的
+// 貼文比多留幾個鍵糟糕得多)。池的成長由每個安裝 POOL_MAX_ITEMS 上限封住。
+
+/** 寫入/覆寫某安裝的發文規則。 */
+export async function saveRule(kv: KvLike, rule: PostingRule): Promise<void> {
+  await kv.put(ruleKey(rule.installId), JSON.stringify(rule));
+}
+
+export async function loadRule(kv: KvLike, installId: string): Promise<PostingRule | null> {
+  return parseRule(await kv.get(ruleKey(installId)));
+}
+
+/** 列出所有安裝的規則(cron 用;形狀壞的單筆略過不連坐)。 */
+export async function listRules(kv: KvLike): Promise<PostingRule[]> {
+  const rules: PostingRule[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await kv.list({ prefix: RULE_PREFIX, cursor });
+    for (const { name } of page.keys) {
+      const rule = parseRule(await kv.get(name));
+      if (rule) rules.push(rule);
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return rules;
+}
+
+/** 池項目連同它的 KV 金鑰(cron 取用後要按金鑰刪除)。 */
+export interface PoolEntry {
+  key: string;
+  item: PoolItem;
+}
+
+export async function addPoolItem(kv: KvLike, installId: string, item: PoolItem): Promise<void> {
+  await kv.put(poolKey(installId, item.createdAt, item.id), JSON.stringify(item));
+}
+
+/** 列出某安裝的池,**FIFO 順序**(KV list 按金鑰字典序,金鑰內 createdAt 已補零)。 */
+export async function listPoolEntries(kv: KvLike, installId: string): Promise<PoolEntry[]> {
+  const entries: PoolEntry[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await kv.list({ prefix: poolPrefixFor(installId), cursor });
+    for (const { name } of page.keys) {
+      const item = parsePoolItem(await kv.get(name));
+      if (item) entries.push({ key: name, item });
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return entries;
+}
+
+export async function deletePoolKey(kv: KvLike, key: string): Promise<void> {
+  await kv.delete(key);
 }
