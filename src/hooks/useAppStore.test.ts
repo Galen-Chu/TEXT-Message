@@ -22,7 +22,8 @@ import {
 } from '../services/backend/client';
 import { encryptLibraryBlob } from '../services/library/crypto';
 import { buildLibraryPayload } from '../services/library/payload';
-import { noteFileName } from '../services/notes/vaultMarkdown';
+import { buildNoteMarkdown, noteFileName } from '../services/notes/vaultMarkdown';
+import { buildNewVaultNote } from '../services/diary/vaultMarkdown';
 import { tomorrowISO } from '../utils/pipeline';
 import { toISODate } from '../utils/date';
 import { FAMILY_COPY, STORAGE_COPY } from '../constants';
@@ -1260,6 +1261,131 @@ describe('useAppStore:文庫雲端備份(方案 A,2026-10-05)', () => {
   });
 });
 
+describe('useAppStore:備份雙向守門與離線 JSON(2026-12-12)', () => {
+  /** 建一份含日記/便條的備份 payload,供前置比對與離線檔還原共用。 */
+  const cloudPayload = (opts: { diaryDates: string[]; noteCount: number }) =>
+    buildLibraryPayload({
+      templates: [],
+      copyTemplates: [],
+      scheduleItems: [],
+      publishedHistory: [],
+      drafts: [],
+      activeDraftId: null,
+      activeTemplateId: null,
+      draftText: '備份端的草稿',
+      draftPlatforms: { fb: false, ig: false, threads: false, line: false, yt: false, linkedin: false },
+      draftSourceId: 'blank',
+      draftKind: 'copy',
+      aiRole: null,
+      aiLanguage: '繁體中文',
+      driveStyleSamples: [],
+      driveStyleEnabled: true,
+      diary: opts.diaryDates.map((d, i) => ({
+        id: `cloud-${i}`,
+        date: d,
+        title: '',
+        body: '雲端日記',
+        createdAt: 1,
+        updatedAt: 1,
+      })),
+      notes: Array.from({ length: opts.noteCount }, (_, i) => ({
+        id: `cloud-note-${i}`,
+        kind: 'note' as const,
+        title: '',
+        body: '雲端便條',
+        tags: [],
+        createdAt: 1,
+        updatedAt: 1,
+      })),
+    });
+
+  it('備份前置比對:讀回備份端摘要且**不寫任何東西**;本機摘要同步可比', async () => {
+    const payload = cloudPayload({ diaryDates: ['2026-12-09', '2026-12-11'], noteCount: 3 });
+    const enc = await encryptLibraryBlob('preflight-code-1', JSON.stringify(payload));
+    vi.mocked(libraryLoad).mockResolvedValue({
+      ok: true,
+      data: { v: 1, data: enc.data, iv: enc.iv, savedAt: payload.savedAt },
+    });
+    vi.mocked(librarySave).mockResolvedValue({ ok: true, data: { savedAt: 1 } });
+
+    const { result } = renderHook(() => useAppStore());
+    act(() => result.current.addDiaryEntry({ date: '2026-12-01', title: '', body: '本機日記' }));
+
+    let pre: Awaited<ReturnType<typeof result.current.backupPreflight>> | undefined;
+    await act(async () => {
+      pre = await result.current.backupPreflight('preflight-code-1');
+    });
+    expect(pre).toEqual({
+      kind: 'ok',
+      summary: { savedAt: payload.savedAt, diaryCount: 2, diaryNewest: '2026-12-11', noteCount: 3 },
+    });
+    // 比對是唯讀的:不得寫入備份、不得啟用自動同步
+    expect(librarySave).not.toHaveBeenCalled();
+    expect(result.current.librarySyncCode).toBe('');
+    // 本機側摘要:備份端日記較多且較新 → UI 才有東西可比
+    expect(result.current.librarySummary.diaryCount).toBe(1);
+    expect(result.current.librarySummary.diaryNewest).toBe('2026-12-01');
+  });
+
+  it('備份前置比對:備份端還沒有這組同步碼 → none;讀不回來 → unreadable(都不擋備份)', async () => {
+    const { result } = renderHook(() => useAppStore());
+
+    vi.mocked(libraryLoad).mockResolvedValue({ ok: false, code: 'not_found' });
+    let pre: Awaited<ReturnType<typeof result.current.backupPreflight>> | undefined;
+    await act(async () => {
+      pre = await result.current.backupPreflight('none-code-2026');
+    });
+    expect(pre).toEqual({ kind: 'none' });
+
+    vi.mocked(libraryLoad).mockResolvedValue({ ok: false, code: 'network' });
+    await act(async () => {
+      pre = await result.current.backupPreflight('none-code-2026');
+    });
+    expect(pre).toEqual({ kind: 'unreadable' });
+
+    // 同步碼不合格也不去打網路
+    vi.mocked(libraryLoad).mockClear();
+    await act(async () => {
+      pre = await result.current.backupPreflight('short');
+    });
+    expect(pre).toEqual({ kind: 'unreadable' });
+    expect(libraryLoad).not.toHaveBeenCalled();
+  });
+
+  it('離線 JSON 檔還原:走同一個兩段式確認(prepare 形狀一致),壞檔只提示不動本機', async () => {
+    const payload = cloudPayload({ diaryDates: ['2026-12-11'], noteCount: 2 });
+    const { result } = renderHook(() => useAppStore());
+    act(() => result.current.startBlankDraft());
+    act(() => result.current.setDraftText('本機舊內容'));
+
+    let r: Awaited<ReturnType<typeof result.current.importLibraryBackupFile>> | undefined;
+    await act(async () => {
+      r = await result.current.importLibraryBackupFile(
+        new File([JSON.stringify(payload)], 'b.json', { type: 'application/json' }),
+      );
+    });
+    expect(r?.ok).toBe(true);
+    expect(r?.ok === true && r.diaryCount).toBe(1);
+    expect(r?.ok === true && r.noteCount).toBe(2);
+    expect(r?.ok === true && r.summary.diaryNewest).toBe('2026-12-11');
+    // 離線檔不經網路
+    expect(libraryLoad).not.toHaveBeenCalled();
+    act(() => {
+      expect(result.current.restoreLibraryApply()).toBe(true);
+    });
+    expect(result.current.draftText).toBe('備份端的草稿');
+
+    // 不是備份檔 → bad_payload,本機不動
+    await act(async () => {
+      r = await result.current.importLibraryBackupFile(
+        new File(['{"hello":1}'], 'x.json', { type: 'application/json' }),
+      );
+    });
+    expect(r).toEqual({ ok: false, code: 'bad_payload' });
+    expect(result.current.draftText).toBe('備份端的草稿');
+  });
+});
+
 describe('useAppStore:文庫雲端備份二期(自動同步,2026-10-06)', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -1379,7 +1505,7 @@ describe('useAppStore:文庫雲端備份二期(自動同步,2026-10-06)', () => 
  */
 describe('useAppStore:日記匯出到 Obsidian vault', () => {
   /** 極簡假 vault:`files` 是「路徑 → 內容」的平面 map,目錄 handle 只記自己的前綴。 */
-  function fakeVault(files: Record<string, string> = {}) {
+  function fakeVault(files: Record<string, string> = {}, writes: string[] = []) {
     const makeDir = (prefix: string): FileSystemDirectoryHandle =>
       ({
         name: prefix === '' ? 'MyVault' : prefix.replace(/\/$/, ''),
@@ -1394,6 +1520,7 @@ describe('useAppStore:日記匯出到 Obsidian vault', () => {
             createWritable: async () => ({
               write: async (content: string) => {
                 files[path] = content;
+                writes.push(path); // 「有沒有真的寫檔」要能被斷言(內容相同時應該不寫)
               },
               close: async () => {},
             }),
@@ -1438,6 +1565,34 @@ describe('useAppStore:日記匯出到 Obsidian vault', () => {
       await result.current.exportDiaryToVault('all');
     });
     expect(files['daily/life/2026-10-24.md']).toBe('SENTINEL');
+  });
+
+  /**
+   * 戳記自我修復(2026-12-11):戳記是機器本地狀態(刻意不進雲端備份),清掉瀏覽器
+   * 資料或換機後整個範圍都會被列為待寫——但 vault 那邊其實一字不差。這時應該
+   * **不寫檔**(不白動 Obsidian 的修改時間)卻照記戳記,下次按下就誠實歸零。
+   */
+  it('戳記遺失但 vault 內容相同 → 不寫檔、照記戳記,toast 說已是最新', async () => {
+    const files: Record<string, string> = {};
+    const writes: string[] = [];
+    fakeVault(files, writes);
+    const { result } = renderHook(() => useAppStore());
+
+    act(() =>
+      result.current.addDiaryEntry({ date: '2026-10-24', title: '散步', body: '走了 3.5 公里' }),
+    );
+    // vault 先備好「已經匯出過」的檔案(與 app 會寫出的一字不差),戳記卻是空的
+    const path = 'daily/life/2026-10-24.md';
+    files[path] = buildNewVaultNote(result.current.diaryEntries, '2026-10-24');
+
+    await act(async () => {
+      await result.current.exportDiaryToVault('all');
+    });
+
+    expect(writes).toEqual([]); // 關鍵:一個檔都沒重寫
+    const stamps = JSON.parse(localStorage.getItem('text-message:diary-export:v1') ?? '{}');
+    expect(stamps.stamps['2026-10-24']).toBeGreaterThan(0); // 戳記補回來了
+    expect(result.current.toastMessage).toContain('已是最新');
   });
 
   it('既有筆記 → 只換自己的標記區塊,手寫內容與 frontmatter 原封不動', async () => {
@@ -1530,7 +1685,7 @@ describe('useAppStore:日記 P2 路徑 B(條目卡生成貼文,2026-11-03)', () 
 
 describe('useAppStore:便條匯出到 Obsidian vault(POST-PLAN P3,2026-11-12)', () => {
   /** 極簡假 vault(同日記匯出測試的 fakeVault,獨立一份供本 describe 使用)。 */
-  function fakeVault(files: Record<string, string> = {}) {
+  function fakeVault(files: Record<string, string> = {}, writes: string[] = []) {
     const makeDir = (prefix: string): FileSystemDirectoryHandle =>
       ({
         name: prefix === '' ? 'MyVault' : prefix.replace(/\/$/, ''),
@@ -1545,6 +1700,7 @@ describe('useAppStore:便條匯出到 Obsidian vault(POST-PLAN P3,2026-11-12)', 
             createWritable: async () => ({
               write: async (content: string) => {
                 files[path] = content;
+                writes.push(path); // 「有沒有真的寫檔」要能被斷言(內容相同時應該不寫)
               },
               close: async () => {},
             }),
@@ -1594,6 +1750,25 @@ describe('useAppStore:便條匯出到 Obsidian vault(POST-PLAN P3,2026-11-12)', 
       await result.current.exportNotesToVault('all');
     });
     expect(files[path]).toBe('SENTINEL');
+  });
+
+  it('戳記遺失但 vault 內容相同 → 不寫檔、照記戳記(同日記的自我修復)', async () => {
+    const files: Record<string, string> = {};
+    const writes: string[] = [];
+    fakeVault(files, writes);
+    const { result } = renderHook(() => useAppStore());
+    act(() => result.current.addNote({ kind: 'note', title: '備忘', body: '一句話', tags: [] }));
+    const note = result.current.notes[0];
+    files[`notes/${noteFileName(note)}`] = buildNoteMarkdown(note);
+
+    await act(async () => {
+      await result.current.exportNotesToVault('all');
+    });
+
+    expect(writes).toEqual([]);
+    const stamps = JSON.parse(localStorage.getItem('text-message:notes-export:v1') ?? '{}');
+    expect(stamps.stamps[note.id]).toBe(note.updatedAt);
+    expect(result.current.toastMessage).toContain('已是最新');
   });
 
   it('改標題 → 以新檔名寫新檔,舊檔凍結留在原地(凍結語意)', async () => {

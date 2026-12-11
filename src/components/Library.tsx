@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   COPY_CATEGORIES,
   DRAFT_LIBRARY_COPY,
@@ -11,6 +11,7 @@ import {
   type LibraryMainTab,
 } from '../constants';
 import type { AppStore } from '../hooks/useAppStore';
+import { overwriteRisk, type LibrarySideSummary } from '../services/library/compare';
 import type { DraftDoc, PlatformKey, Template } from '../types';
 import { shortDateLabel } from '../utils/date';
 import { buildTemplateInsertText, templateCopyText } from '../utils/variants';
@@ -26,6 +27,24 @@ const MAIN_TABS: Array<{ key: LibraryMainTab; label: string }> = [
 ];
 
 type SortBy = 'default' | 'used' | 'recent';
+
+/** 還原確認 Modal 的待確認資料(來源:worker 備份或離線 JSON 檔,兩者同形)。 */
+type PendingRestore = {
+  savedAt: number;
+  diaryCount: number | null;
+  noteCount: number | null;
+  hasPipeline: boolean;
+  summary: LibrarySideSummary;
+};
+
+/** 讀取/還原失敗的錯誤碼 → 文案(三個入口共用)。 */
+const RESTORE_FAIL_COPY: Record<string, string> = {
+  empty: LIBRARY_BACKUP_COPY.emptyCodeToast,
+  network: LIBRARY_BACKUP_COPY.failToast,
+  not_found: LIBRARY_BACKUP_COPY.notFoundToast,
+  bad_code: LIBRARY_BACKUP_COPY.wrongCodeToast,
+  bad_payload: LIBRARY_BACKUP_COPY.badPayloadToast,
+};
 
 const SORT_OPTIONS: Array<{ key: SortBy; label: string }> = [
   { key: 'default', label: LIBRARY_COPY.sortDefault },
@@ -75,10 +94,14 @@ export default function Library({ store }: { store: AppStore }) {
 
   // Cloudflare worker 備份(方案 A,歷史名「文庫雲端備份」):同步碼僅存在此元件狀態,不落地
   const [syncCode, setSyncCode] = useState('');
-  const [backupBusy, setBackupBusy] = useState(false);
-  const [pendingRestore, setPendingRestore] = useState<{ savedAt: number; diaryCount: number | null; noteCount: number | null; hasPipeline: boolean } | null>(
-    null,
-  );
+  /* 忙碌階段(2026-12-12):備份方向先比對再寫,兩段的提示字不同——
+     只用一個 boolean 會在上傳時還停在「比對中…」,那是不誠實的標示。 */
+  const [busyPhase, setBusyPhase] = useState<'' | 'compare' | 'backup' | 'restore'>('');
+  const backupBusy = busyPhase !== '';
+  const [pendingRestore, setPendingRestore] = useState<PendingRestore | null>(null);
+  // 雙向守門(2026-12-12):備份方向比對出風險才跳確認(沒風險就直接備份,不加無謂摩擦)
+  const [pendingBackup, setPendingBackup] = useState<{ code: string; summary: LibrarySideSummary } | null>(null);
+  const importRef = useRef<HTMLInputElement>(null);
 
   const isMessageTab = store.libraryMainTab === 'message';
   const isDraftTab = store.libraryMainTab === 'draft';
@@ -156,6 +179,80 @@ export default function Library({ store }: { store: AppStore }) {
     setShowNewModal(false);
   };
 
+  /**
+   * 備份(本機 → 備份):**先比對**再寫。被覆蓋的那一側(雲端)較新/較多時跳確認 Modal;
+   * 比不出風險(雲端還沒有備份、或讀不回來)就照常備份——不拿無謂的確認擋住正常路徑。
+   */
+  const runBackup = async (code: string) => {
+    setBusyPhase('compare');
+    const pre = await store.backupPreflight(code);
+    if (pre.kind === 'ok' && overwriteRisk(store.librarySummary, pre.summary).risky) {
+      setBusyPhase('');
+      setPendingBackup({ code, summary: pre.summary });
+      return;
+    }
+    setBusyPhase('backup');
+    await store.backupLibraryToCloud(code);
+    setBusyPhase('');
+  };
+
+  /** 還原(備份 → 本機):抓取解密後開確認 Modal(本機較新時 Modal 內會警告)。 */
+  const runRestore = async (code: string) => {
+    setBusyPhase('restore');
+    const r = await store.restoreLibraryPrepare(code);
+    setBusyPhase('');
+    if (r.ok) {
+      setPendingRestore(r);
+    } else {
+      store.showToast(RESTORE_FAIL_COPY[r.code] ?? LIBRARY_BACKUP_COPY.failToast);
+    }
+  };
+
+  /** 離線 JSON 檔還原:驗證後走同一個確認 Modal(restoreLibraryApply 不分來源)。 */
+  const runImport = async (file: File) => {
+    const r = await store.importLibraryBackupFile(file);
+    if (r.ok) {
+      setPendingRestore(r);
+    } else {
+      store.showToast(
+        r.code === 'bad_payload' ? LIBRARY_BACKUP_COPY.importBadToast : LIBRARY_BACKUP_COPY.importFailToast,
+      );
+    }
+  };
+
+  /** 覆蓋警告區塊:keep=會保留的那一側,overwrite=會被覆蓋的那一側;沒風險回 null。 */
+  const renderOverwriteWarning = (
+    keep: LibrarySideSummary,
+    overwrite: LibrarySideSummary,
+    sideLabel: string,
+  ) => {
+    const risk = overwriteRisk(keep, overwrite);
+    if (!risk.risky) return null;
+    return (
+      <div
+        style={{
+          border: '1px solid var(--error)',
+          borderRadius: 9,
+          padding: '8px 12px',
+          marginBottom: 14,
+          color: 'var(--error)',
+        }}
+      >
+        <div className="t-sub" style={{ fontWeight: 'var(--weight-bold)', marginBottom: 2 }}>
+          {LIBRARY_BACKUP_COPY.overwriteWarnTitle}
+        </div>
+        <div className="t-sub" style={{ lineHeight: 'var(--leading-normal)' }}>
+          {LIBRARY_BACKUP_COPY.overwriteWarnBody(
+            sideLabel,
+            risk,
+            overwrite.diaryNewest,
+            keep.diaryNewest,
+          )}
+        </div>
+      </div>
+    );
+  };
+
   /** 草稿管理(IA Phase 2):依更新時間排序展示;複製走剪貼簿(同範本複製的容錯)。 */
   const sortedDrafts = [...store.drafts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const copyDraftDoc = (doc: DraftDoc) => {
@@ -227,19 +324,19 @@ export default function Library({ store }: { store: AppStore }) {
               <button
                 className="btn btn-outline"
                 style={{ borderRadius: 8, marginLeft: 'auto' }}
-                onClick={async () => {
-                  setBackupBusy(true);
-                  const r = await store.restoreLibraryPrepare(store.librarySyncCode);
-                  setBackupBusy(false);
-                  if (r.ok) setPendingRestore({ savedAt: r.savedAt, diaryCount: r.diaryCount, noteCount: r.noteCount, hasPipeline: r.hasPipeline });
-                }}
+                disabled={backupBusy}
+                onClick={() => void runRestore(store.librarySyncCode)}
               >
                 {LIBRARY_BACKUP_COPY.restoreButton}
               </button>
+              {/* 衝突二選一的「以此機覆蓋備份」也走 runBackup(2026-12-12):這一側正是
+                  雲端較新、按下就蓋掉的情形,要讓它跟一般備份一樣先比對再確認。
+                  取消的話 newerAt 維持設定中 → 自動上傳繼續暫停(防舊蓋新)。 */}
               <button
                 className="btn btn-ghost"
                 style={{ borderRadius: 8 }}
-                onClick={store.keepLocalOverwriteCloud}
+                disabled={backupBusy}
+                onClick={() => void runBackup(store.librarySyncCode)}
               >
                 {LIBRARY_BACKUP_COPY.keepLocalButton}
               </button>
@@ -260,37 +357,23 @@ export default function Library({ store }: { store: AppStore }) {
                   className="btn btn-outline"
                   style={{ borderRadius: 9 }}
                   disabled={backupBusy}
-                  onClick={async () => {
-                    setBackupBusy(true);
-                    await store.backupLibraryToCloud(store.librarySyncCode);
-                    setBackupBusy(false);
-                  }}
+                  onClick={() => void runBackup(store.librarySyncCode)}
                 >
-                  {backupBusy ? LIBRARY_BACKUP_COPY.backingUpLabel : LIBRARY_BACKUP_COPY.backupNowButton}
+                  {busyPhase === 'compare'
+                    ? LIBRARY_BACKUP_COPY.comparingLabel
+                    : busyPhase === 'backup'
+                      ? LIBRARY_BACKUP_COPY.backingUpLabel
+                      : LIBRARY_BACKUP_COPY.backupNowButton}
                 </button>
                 <button
                   className="btn btn-outline"
                   style={{ borderRadius: 9 }}
                   disabled={backupBusy}
-                  onClick={async () => {
-                    setBackupBusy(true);
-                    const r = await store.restoreLibraryPrepare(store.librarySyncCode);
-                    setBackupBusy(false);
-                    if (r.ok) {
-                      setPendingRestore({ savedAt: r.savedAt, diaryCount: r.diaryCount, noteCount: r.noteCount, hasPipeline: r.hasPipeline });
-                    } else {
-                      const copy = {
-                        empty: LIBRARY_BACKUP_COPY.emptyCodeToast,
-                        network: LIBRARY_BACKUP_COPY.failToast,
-                        not_found: LIBRARY_BACKUP_COPY.notFoundToast,
-                        bad_code: LIBRARY_BACKUP_COPY.wrongCodeToast,
-                        bad_payload: LIBRARY_BACKUP_COPY.badPayloadToast,
-                      }[r.code];
-                      store.showToast(copy);
-                    }
-                  }}
+                  onClick={() => void runRestore(store.librarySyncCode)}
                 >
-                  {backupBusy ? LIBRARY_BACKUP_COPY.restoringLabel : LIBRARY_BACKUP_COPY.restoreButton}
+                  {busyPhase === 'restore'
+                    ? LIBRARY_BACKUP_COPY.restoringLabel
+                    : LIBRARY_BACKUP_COPY.restoreButton}
                 </button>
                 <button
                   className="btn btn-ghost"
@@ -302,54 +385,116 @@ export default function Library({ store }: { store: AppStore }) {
               </div>
             </div>
           ) : (
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <input
-                className="text-input"
-                type="password"
-                value={syncCode}
-                onChange={(e) => setSyncCode(e.target.value)}
-                placeholder={LIBRARY_BACKUP_COPY.codePlaceholder}
-                aria-label={LIBRARY_BACKUP_COPY.codeLabel}
-                style={{ flex: 1, minWidth: 220, borderRadius: 9, padding: '8px 12px' }}
-              />
-              <button
-                className="btn btn-outline"
-                style={{ borderRadius: 9 }}
-                disabled={backupBusy}
-                onClick={async () => {
-                  setBackupBusy(true);
-                  await store.backupLibraryToCloud(syncCode);
-                  setBackupBusy(false);
+            <>
+              {/* 未啟用時的明確警告(2026-12-12):原本只有中性說明,看不出「沒有任何副本」。 */}
+              <div
+                className="t-sub"
+                style={{
+                  border: '1px solid var(--error)',
+                  borderRadius: 9,
+                  padding: '8px 12px',
+                  marginBottom: 12,
+                  color: 'var(--error)',
+                  lineHeight: 'var(--leading-normal)',
                 }}
               >
-                {backupBusy ? LIBRARY_BACKUP_COPY.backingUpLabel : LIBRARY_BACKUP_COPY.backupButton}
-              </button>
-              <button
-                className="btn btn-outline"
-                style={{ borderRadius: 9 }}
-                disabled={backupBusy}
-                onClick={async () => {
-                  setBackupBusy(true);
-                  const r = await store.restoreLibraryPrepare(syncCode);
-                  setBackupBusy(false);
-                  if (r.ok) {
-                    setPendingRestore({ savedAt: r.savedAt, diaryCount: r.diaryCount, noteCount: r.noteCount, hasPipeline: r.hasPipeline });
-                  } else {
-                    const copy = {
-                      empty: LIBRARY_BACKUP_COPY.emptyCodeToast,
-                      network: LIBRARY_BACKUP_COPY.failToast,
-                      not_found: LIBRARY_BACKUP_COPY.notFoundToast,
-                      bad_code: LIBRARY_BACKUP_COPY.wrongCodeToast,
-                      bad_payload: LIBRARY_BACKUP_COPY.badPayloadToast,
-                    }[r.code];
-                    store.showToast(copy);
-                  }
-                }}
-              >
-                {backupBusy ? LIBRARY_BACKUP_COPY.restoringLabel : LIBRARY_BACKUP_COPY.restoreButton}
-              </button>
-            </div>
+                {LIBRARY_BACKUP_COPY.notEnabledWarning}
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  className="text-input"
+                  type="password"
+                  value={syncCode}
+                  onChange={(e) => setSyncCode(e.target.value)}
+                  placeholder={LIBRARY_BACKUP_COPY.codePlaceholder}
+                  aria-label={LIBRARY_BACKUP_COPY.codeLabel}
+                  style={{ flex: 1, minWidth: 220, borderRadius: 9, padding: '8px 12px' }}
+                />
+                <button
+                  className="btn btn-outline"
+                  style={{ borderRadius: 9 }}
+                  disabled={backupBusy}
+                  onClick={() => void runBackup(syncCode)}
+                >
+                  {busyPhase === 'compare'
+                    ? LIBRARY_BACKUP_COPY.comparingLabel
+                    : busyPhase === 'backup'
+                      ? LIBRARY_BACKUP_COPY.backingUpLabel
+                      : LIBRARY_BACKUP_COPY.backupButton}
+                </button>
+                <button
+                  className="btn btn-outline"
+                  style={{ borderRadius: 9 }}
+                  disabled={backupBusy}
+                  onClick={() => void runRestore(syncCode)}
+                >
+                  {busyPhase === 'restore'
+                    ? LIBRARY_BACKUP_COPY.restoringLabel
+                    : LIBRARY_BACKUP_COPY.restoreButton}
+                </button>
+              </div>
+            </>
           )}
+
+          {/* 韌性(2026-12-12):快照只有一份 → 離線 JSON 副本;瀏覽器會在空間不足時
+              自動清理 → 要求持久化。兩者都零後端、不經網路。 */}
+          <div className="t-note" style={{ marginTop: 12, lineHeight: 'var(--leading-normal)' }}>
+            {LIBRARY_BACKUP_COPY.noHistoryNote}
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              gap: 8,
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              marginTop: 8,
+              paddingTop: 12,
+              borderTop: '1px solid var(--line)',
+            }}
+          >
+            <button
+              className="btn btn-outline"
+              style={{ borderRadius: 9 }}
+              onClick={store.downloadLibraryBackup}
+            >
+              {LIBRARY_BACKUP_COPY.downloadButton}
+            </button>
+            <button
+              className="btn btn-ghost"
+              style={{ borderRadius: 9 }}
+              onClick={() => importRef.current?.click()}
+            >
+              {LIBRARY_BACKUP_COPY.importButton}
+            </button>
+            <input
+              ref={importRef}
+              type="file"
+              accept="application/json,.json"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = ''; // 同一個檔案再選一次也要能觸發
+                if (file) void runImport(file);
+              }}
+            />
+            {!store.storagePersisted && (
+              <button
+                className="btn btn-ghost"
+                style={{ borderRadius: 9, marginLeft: 'auto' }}
+                onClick={() => void store.requestStoragePersist()}
+              >
+                {LIBRARY_BACKUP_COPY.persistButton}
+              </button>
+            )}
+          </div>
+          <div className="t-note" style={{ marginTop: 8, lineHeight: 'var(--leading-normal)' }}>
+            {LIBRARY_BACKUP_COPY.downloadNote}
+          </div>
+          <div className="t-note" style={{ marginTop: 4, lineHeight: 'var(--leading-normal)' }}>
+            {LIBRARY_BACKUP_COPY.persistTitle}:
+            {store.storagePersisted ? LIBRARY_BACKUP_COPY.persistOn : LIBRARY_BACKUP_COPY.persistOff}
+            ——{LIBRARY_BACKUP_COPY.persistNote}
+          </div>
         </div>
       )}
 
@@ -873,6 +1018,12 @@ export default function Library({ store }: { store: AppStore }) {
               pendingRestore.hasPipeline,
             )}
           </div>
+          {/* 還原=備份蓋掉本機 → 會被覆蓋的那一側是本機(2026-12-12)。 */}
+          {renderOverwriteWarning(
+            pendingRestore.summary,
+            store.librarySummary,
+            LIBRARY_BACKUP_COPY.sideLocal,
+          )}
           <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
             <button
               className="btn btn-ghost"
@@ -889,6 +1040,59 @@ export default function Library({ store }: { store: AppStore }) {
               }}
             >
               {LIBRARY_BACKUP_COPY.confirmApply}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* 備份方向的確認 Modal(2026-12-12):只在比對出風險時才會被設起來。 */}
+      {pendingBackup !== null && (
+        <Modal
+          onClose={() => setPendingBackup(null)}
+          width={420}
+          label={LIBRARY_BACKUP_COPY.confirmBackupTitle}
+        >
+          <div className="t-card-title" style={{ marginBottom: 14 }}>
+            {LIBRARY_BACKUP_COPY.confirmBackupTitle}
+          </div>
+          <div
+            className="t-sub"
+            style={{
+              color: 'var(--text-sub)',
+              lineHeight: 'var(--leading-normal)',
+              marginBottom: 18,
+            }}
+          >
+            {LIBRARY_BACKUP_COPY.confirmBackupDesc(
+              new Date(pendingBackup.summary.savedAt).toLocaleString('zh-TW'),
+            )}
+          </div>
+          {/* 備份=本機蓋掉備份端 → 會被覆蓋的那一側是備份端。 */}
+          {renderOverwriteWarning(
+            store.librarySummary,
+            pendingBackup.summary,
+            LIBRARY_BACKUP_COPY.sideCloud,
+          )}
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+            <button
+              className="btn btn-ghost"
+              style={{ borderRadius: 9 }}
+              onClick={() => setPendingBackup(null)}
+            >
+              取消
+            </button>
+            <button
+              className="btn btn-primary"
+              style={{ borderRadius: 9 }}
+              onClick={async () => {
+                const code = pendingBackup.code;
+                setPendingBackup(null);
+                setBusyPhase('backup');
+                await store.backupLibraryToCloud(code);
+                setBusyPhase('');
+              }}
+            >
+              {LIBRARY_BACKUP_COPY.confirmBackupApply}
             </button>
           </div>
         </Modal>

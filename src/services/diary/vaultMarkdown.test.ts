@@ -11,6 +11,7 @@ import {
   entriesOfDate,
   exportDates,
   isoWeekLabel,
+  pendingExportCounts,
   rangeBounds,
   spliceDiaryBlock,
   vaultNoteName,
@@ -264,6 +265,22 @@ describe('日記匯出:增量判定與範圍', () => {
 
     expect(datesNeedingExport(entries, {}, rangeBounds('year', '2026-11-01'))).toEqual(['2026-11-01', '2026-10-24']);
     expect(datesNeedingExport(entries, {}, rangeBounds('month', '2026-11-01'))).toEqual(['2026-11-01']);
+  });
+
+  it('待寫統計:天數與篇數兩個都算(同日多筆只算一天但篇數照加)', () => {
+    // 全空戳記:三天、四篇(10-24 有兩篇)
+    expect(pendingExportCounts(entries, {})).toEqual({ days: 3, entries: 4 });
+    // 只有 10-24 待寫 → 1 天 2 篇(**只報天數會看起來比實際少一半**,這是本函式的理由)
+    const stamps = { '2026-11-01': at(10), '2025-12-31': at(7) };
+    expect(pendingExportCounts(entries, stamps)).toEqual({ days: 1, entries: 2 });
+    // 範圍收斂同樣生效
+    expect(pendingExportCounts(entries, {}, rangeBounds('month', '2026-11-01'))).toEqual({
+      days: 1,
+      entries: 1,
+    });
+    // 全部寫過 → 兩個數字都 0
+    const all = { '2026-11-01': at(10), '2026-10-24': at(22), '2025-12-31': at(7) };
+    expect(pendingExportCounts(entries, all)).toEqual({ days: 0, entries: 0 });
   });
 
   it('app 刪掉整天不會同步刪除 vault(匯出檔的意義是凍結於時間點)', () => {

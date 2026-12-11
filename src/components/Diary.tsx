@@ -14,7 +14,7 @@ import {
 import type { AppStore } from '../hooks/useAppStore';
 import { diaryTotalLength, searchDiaryEntries, sortDiaryEntries } from '../services/diary/storage';
 import { isVaultExportSupported } from '../services/diary/vaultFs';
-import { datesNeedingExport, rangeBounds } from '../services/diary/vaultMarkdown';
+import { pendingExportCounts, rangeBounds } from '../services/diary/vaultMarkdown';
 import type { DiaryEntry, DiarySectionKey } from '../types';
 import { shortDateTimeLabel, toISODate } from '../utils/date';
 import GeminiKeyModal from './GeminiKeyModal';
@@ -60,13 +60,13 @@ export default function Diary({ store }: { store: AppStore }) {
   const visible = entries.slice(0, shown);
   const more = entries.length - visible.length;
 
-  // 匯出:支援度決定顯示流程還是下載退路;待寫天數=增量判定的結果(戳記比對)。
+  // 匯出:支援度決定顯示流程還是下載退路;待寫=增量判定(戳記比對),天數與篇數兩個都報。
   const supported = isVaultExportSupported();
-  const pending = datesNeedingExport(
+  const pending = pendingExportCounts(
     store.diaryEntries,
     store.diaryExport.stamps,
     rangeBounds(range, toISODate(new Date())),
-  ).length;
+  );
 
   /** 心情 chips(撰寫卡與編輯 Modal 共用;點已選的再取消)。樣式沿 Inbox 標籤 chips 慣例。 */
   const moodChips = (value: string, onPick: (m: string) => void) => (
@@ -336,7 +336,7 @@ export default function Diary({ store }: { store: AppStore }) {
                   })}
                 </div>
                 <div className="t-meta" style={{ marginBottom: 10 }}>
-                  {DIARY_EXPORT_COPY.pendingLabel(pending)} ·{' '}
+                  {DIARY_EXPORT_COPY.pendingLabel(pending.days, pending.entries)} ·{' '}
                   {store.diaryExport.lastExportAt
                     ? DIARY_EXPORT_COPY.lastExportLabel(
                         shortDateTimeLabel(store.diaryExport.lastExportAt),

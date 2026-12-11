@@ -114,6 +114,13 @@ import {
   type LibraryPayload,
 } from '../services/library/payload';
 import {
+  localSummary,
+  payloadSummary,
+  type LibrarySideSummary,
+} from '../services/library/compare';
+import { backupFileName, downloadLibraryJson } from '../services/library/localFile';
+import { isStoragePersisted, requestPersistentStorage } from '../services/library/persist';
+import {
   DEMO_DRIVE_DOC_TEXT,
   initialCopyTemplates,
   initialDrafts,
@@ -381,6 +388,9 @@ export function useAppStore() {
     done: false,
     newerAt: null,
   });
+  // 持久化儲存現狀(2026-12-12):掛載時讀一次供備份卡顯示;要求保護是使用者按下才做
+  // (Firefox 會彈權限提示),見 requestStoragePersist。
+  const [storagePersisted, setStoragePersisted] = useState(false);
   // 自動發文管線 P1(PIPELINE-PLAN 架構 1,2026-10-15):併入 v2 持久化;預設關閉(D1 人審窗口)。
   // 此物件只有設定與游標(§3.4 紅線分界)——日誌原文/emails/token 絕不進入。
   const [autoPipeline, setAutoPipeline] = useState<AutoPipeline>(() =>
@@ -1212,6 +1222,7 @@ export function useAppStore() {
         const dir = await ensureLifeDirectory(vaultDirRef.current);
         const stamps: ExportStamps = {};
         let failed = 0;
+        let skipped = 0;
         for (const date of dates) {
           try {
             const existing = await readNote(dir, vaultNoteName(date));
@@ -1220,13 +1231,21 @@ export function useAppStore() {
               existing === null
                 ? buildNewVaultNote(diaryEntries, date)
                 : spliceDiaryBlock(existing, block);
-            await writeNote(dir, vaultNoteName(date), content);
+            /* 戳記自我修復(2026-12-11):戳記是機器本地狀態,清掉瀏覽器資料或換機後
+               整個範圍都會被列為待寫,但 vault 那邊其實已經有一模一樣的區塊。splice
+               結果與現有檔案逐字相同 → **不寫檔**(不白動 Obsidian 的修改時間、不讓
+               最近修改清單被幾十個檔淹掉),但照記戳記,下次按下就誠實歸零。 */
+            if (existing !== null && content === existing) {
+              skipped += 1;
+            } else {
+              await writeNote(dir, vaultNoteName(date), content);
+            }
             stamps[date] = dateVersion(diaryEntries, date);
           } catch {
             failed += 1;
           }
         }
-        const okCount = dates.length - failed;
+        const okCount = dates.length - failed - skipped;
         setDiaryExport((s) => ({
           ...s,
           stamps: { ...s.stamps, ...stamps },
@@ -1235,7 +1254,7 @@ export function useAppStore() {
         }));
         showToast(
           failed === 0
-            ? DIARY_EXPORT_COPY.doneToast(okCount)
+            ? DIARY_EXPORT_COPY.doneToast(okCount, skipped)
             : DIARY_EXPORT_COPY.partialToast(okCount, failed),
         );
       } catch (err) {
@@ -1304,6 +1323,7 @@ export function useAppStore() {
         const dir = await ensureSubtree(notesVaultDirRef.current, VAULT_NOTES_PATH);
         const stamps: NoteExportStamps = {};
         let failed = 0;
+        let skipped = 0;
         for (const n of pending) {
           try {
             const name = noteFileName(n);
@@ -1312,13 +1332,18 @@ export function useAppStore() {
               existing === null
                 ? buildNoteMarkdown(n)
                 : spliceNoteBlock(existing, buildNoteBlock(n));
-            await writeNote(dir, name, content);
+            // 戳記自我修復:同日記(見 exportDiaryToVault 的說明)。
+            if (existing !== null && content === existing) {
+              skipped += 1;
+            } else {
+              await writeNote(dir, name, content);
+            }
             stamps[n.id] = n.updatedAt;
           } catch {
             failed += 1;
           }
         }
-        const okCount = pending.length - failed;
+        const okCount = pending.length - failed - skipped;
         setNotesExport((s) => ({
           ...s,
           stamps: { ...s.stamps, ...stamps },
@@ -1327,7 +1352,7 @@ export function useAppStore() {
         }));
         showToast(
           failed === 0
-            ? NOTES_EXPORT_COPY.doneToast(okCount)
+            ? NOTES_EXPORT_COPY.doneToast(okCount, skipped)
             : NOTES_EXPORT_COPY.partialToast(okCount, failed),
         );
       } catch (err) {
@@ -1745,15 +1770,12 @@ export function useAppStore() {
     return c.length >= 8 && c.length <= 64 && !/\s/.test(c);
   };
 
-  /** 備份:本機全部使用者內容(emails 與 Gemini key 除外)→ 同步碼加密 → worker。
-   *  成功即落地同步碼(啟用自動同步)並更新 librarySavedAt;silent=自動同步路徑不 toast。 */
-  const backupLibraryToCloud = async (code: string, opts?: { silent?: boolean }): Promise<boolean> => {
-    const c = code.trim();
-    if (!validSyncCode(c)) {
-      if (!opts?.silent) showToast(LIBRARY_BACKUP_COPY.emptyCodeToast);
-      return false;
-    }
-    const payload = buildLibraryPayload({
+  /** 本機側摘要(2026-12-12 雙向守門):給備份卡比對「會被覆蓋的那一側是不是比較新」。 */
+  const librarySummary: LibrarySideSummary = localSummary(diaryEntries, notes, librarySavedAt);
+
+  /** 備份 payload 組裝(worker 加密路徑與離線 JSON 下載共用同一份內容)。 */
+  const currentLibraryPayload = (): LibraryPayload =>
+    buildLibraryPayload({
       templates,
       copyTemplates,
       scheduleItems,
@@ -1775,6 +1797,16 @@ export function useAppStore() {
       // 是機器本地狀態(佇列按 installId 分帳),刻意排除——見 payload.ts PipelineSettings
       pipelineSettings: pipelineSettingsOf(autoPipeline),
     });
+
+  /** 備份:本機全部使用者內容(emails 與 Gemini key 除外)→ 同步碼加密 → worker。
+   *  成功即落地同步碼(啟用自動同步)並更新 librarySavedAt;silent=自動同步路徑不 toast。 */
+  const backupLibraryToCloud = async (code: string, opts?: { silent?: boolean }): Promise<boolean> => {
+    const c = code.trim();
+    if (!validSyncCode(c)) {
+      if (!opts?.silent) showToast(LIBRARY_BACKUP_COPY.emptyCodeToast);
+      return false;
+    }
+    const payload = currentLibraryPayload();
     const enc = await encryptLibraryBlob(c, JSON.stringify(payload));
     const r = await librarySave({
       base: BACKEND_API_BASE,
@@ -1797,11 +1829,40 @@ export function useAppStore() {
     return true;
   };
 
+  /**
+   * 備份前置比對(2026-12-12 雙向守門):讀回雲端現有備份並摘要,**不寫任何東西**。
+   * 'none' = 雲端還沒有這組同步碼的備份(覆蓋不掉任何東西);
+   * 'unreadable' = 讀不到或解不開(網路失敗、或密文已損毀)——無法比對,交由呼叫端
+   * 直接進行備份(真的是網路問題的話,接著的 librarySave 也會失敗並顯示 failToast)。
+   */
+  const backupPreflight = async (
+    code: string,
+  ): Promise<{ kind: 'ok'; summary: LibrarySideSummary } | { kind: 'none' } | { kind: 'unreadable' }> => {
+    const c = code.trim();
+    if (!validSyncCode(c)) return { kind: 'unreadable' };
+    const r = await libraryLoad({ base: BACKEND_API_BASE, codeId: await codeIdOf(c) });
+    if (!r.ok) return r.code === 'not_found' ? { kind: 'none' } : { kind: 'unreadable' };
+    try {
+      const parsed: unknown = JSON.parse(await decryptLibraryBlob(c, r.data));
+      if (!isValidLibraryPayload(parsed)) return { kind: 'unreadable' };
+      return { kind: 'ok', summary: payloadSummary(parsed) };
+    } catch {
+      return { kind: 'unreadable' };
+    }
+  };
+
   /** 還原第一步:抓取+解密+驗證,不動本機;成功後暫存 payload 供 restoreLibraryApply。 */
   const restoreLibraryPrepare = async (
     code: string,
   ): Promise<
-    | { ok: true; savedAt: number; diaryCount: number | null; noteCount: number | null; hasPipeline: boolean }
+    | {
+        ok: true;
+        savedAt: number;
+        diaryCount: number | null;
+        noteCount: number | null;
+        hasPipeline: boolean;
+        summary: LibrarySideSummary;
+      }
     | { ok: false; code: 'empty' | 'network' | 'not_found' | 'bad_code' | 'bad_payload' }
   > => {
     const c = code.trim();
@@ -1823,14 +1884,77 @@ export function useAppStore() {
     }
     if (!isValidLibraryPayload(parsed)) return { ok: false, code: 'bad_payload' };
     pendingRestoreRef.current = parsed;
-    // count=null 代表舊備份不含該欄(還原時不動本機該類資料),供還原確認 Modal 誠實標示
+    // count=null 代表舊備份不含該欄(還原時不動本機該類資料),供還原確認 Modal 誠實標示;
+    // summary 另供雙向守門比對(本機側較新時警告「這些會消失」,2026-12-12)
+    const summary = payloadSummary(parsed);
     return {
       ok: true,
       savedAt: r.data.savedAt,
-      diaryCount: parsed.diary ? parsed.diary.length : null,
-      noteCount: parsed.notes ? parsed.notes.length : null,
+      diaryCount: summary.diaryCount,
+      noteCount: summary.noteCount,
       hasPipeline: isPipelineSettings(parsed.pipelineSettings),
+      summary,
     };
+  };
+
+  /**
+   * 離線 JSON 備份(2026-12-12):同一份 payload 直接存成本機檔案。
+   * worker 上只有一份最新快照、沒有版本歷程,離線檔是使用者自己掌握的時間點副本。
+   * **檔案沒有加密**(UI 已誠實標示),不經任何網路。
+   */
+  const downloadLibraryBackup = (): void => {
+    const now = new Date();
+    downloadLibraryJson(currentLibraryPayload(), now);
+    showToast(LIBRARY_BACKUP_COPY.downloadedToast(backupFileName(now)));
+  };
+
+  /**
+   * 從離線 JSON 檔還原第一步:驗證形狀後暫存,仍走既有的兩段式確認 Modal
+   * (restoreLibraryApply 不分來源)——下載得到的檔案若不能還原,等於半個功能。
+   */
+  const importLibraryBackupFile = async (
+    file: File,
+  ): Promise<
+    | {
+        ok: true;
+        savedAt: number;
+        diaryCount: number | null;
+        noteCount: number | null;
+        hasPipeline: boolean;
+        summary: LibrarySideSummary;
+      }
+    | { ok: false; code: 'bad_payload' | 'read' }
+  > => {
+    pendingRestoreRef.current = null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      return { ok: false, code: 'read' };
+    }
+    if (!isValidLibraryPayload(parsed)) return { ok: false, code: 'bad_payload' };
+    pendingRestoreRef.current = parsed;
+    const summary = payloadSummary(parsed);
+    return {
+      ok: true,
+      savedAt: parsed.savedAt,
+      diaryCount: summary.diaryCount,
+      noteCount: summary.noteCount,
+      hasPipeline: isPipelineSettings(parsed.pipelineSettings),
+      summary,
+    };
+  };
+
+  /**
+   * 持久化儲存(2026-12-12):要求瀏覽器別在空間不足時自動清掉本來源的 localStorage。
+   * **只在使用者按下時呼叫**——Firefox 會彈權限提示,掛載時自動要求等於無預警彈窗;
+   * 掛載時只讀取現狀供顯示(見下方 effect)。
+   */
+  const requestStoragePersist = async (): Promise<boolean> => {
+    const ok = await requestPersistentStorage();
+    setStoragePersisted(ok);
+    showToast(ok ? LIBRARY_BACKUP_COPY.persistGrantedToast : LIBRARY_BACKUP_COPY.persistDeniedToast);
+    return ok;
   };
 
   /** 還原第二步(使用者確認後):以雲端內容覆蓋本機全部文庫資料。 */
@@ -1877,12 +2001,10 @@ export function useAppStore() {
     showToast(LIBRARY_BACKUP_COPY.disabledToast);
   };
 
-  /** 衝突二選一之「保留本機」:清提示並立即以本機覆蓋雲端。 */
-  const keepLocalOverwriteCloud = () => {
-    if (!librarySyncCode) return;
-    setLibraryStartup((s) => ({ ...s, newerAt: null }));
-    void backupLibraryToCloud(librarySyncCode);
-  };
+  /* 衝突二選一之「保留本機」原本是獨立的 keepLocalOverwriteCloud();2026-12-12 雙向守門
+     後改走 Library 的 runBackup(先比對再寫)——那正是「雲端較新」的情境,最需要先看一眼
+     會蓋掉什麼。取消就不動 newerAt,自動上傳維持暫停;備份成功時 backupLibraryToCloud
+     自己會清掉 newerAt,語意與舊函式一致。 */
 
   // 啟動比對(二期):有落地同步碼時,載入雲端 savedAt 與本機比較——雲端較新則提示
   // (還原/覆蓋由使用者決定,期間暫停自動上傳);其餘情況交給 debounce 自動同步。
@@ -1906,6 +2028,19 @@ export function useAppStore() {
     };
     // 僅掛載時執行一次;初值取自 state 快照即可
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 持久化儲存現狀(2026-12-12):只讀不要求(persist() 可能彈權限提示,見 persist.ts)。
+  // cancelled 守門是必要的:這個 promise 在每個 hook 測試裡都會跑,resolve 若落在
+  // jsdom 環境拆掉之後,setState 會撞上已不存在的 window(CI 的 `Errors: 1` 陷阱)。
+  useEffect(() => {
+    let cancelled = false;
+    void isStoragePersisted().then((v) => {
+      if (!cancelled) setStoragePersisted(v);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // 自動同步(二期):內容變更後 30 秒無操作 → 靜默備份;開啟網站也會同步一次
@@ -2272,8 +2407,14 @@ export function useAppStore() {
     setActiveTab,
     backendEnabled: BACKEND_ENABLED,
     backupLibraryToCloud,
+    backupPreflight,
     restoreLibraryPrepare,
     restoreLibraryApply,
+    downloadLibraryBackup,
+    importLibraryBackupFile,
+    librarySummary,
+    storagePersisted,
+    requestStoragePersist,
     librarySyncCode,
     librarySavedAt,
     libraryCloudNewer: libraryStartup.newerAt,
@@ -2317,7 +2458,6 @@ export function useAppStore() {
             queuedThrough: autoPipeline.queuedThrough,
             today: toISODate(new Date()),
           }),
-    keepLocalOverwriteCloud,
     sendToMediaMessage,
     familyPendingCount,
     familyPeerFeed,

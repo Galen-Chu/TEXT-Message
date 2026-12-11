@@ -733,11 +733,14 @@ export const LIBRARY_BACKUP_COPY = {
     '以同步碼加密你的全部本地內容(文庫範本、排程、發佈記錄、草稿、日記、便條)存至你自架的 Cloudflare worker——與 Google Drive 無關;金鑰只在你的瀏覽器衍生,worker 僅保管密文,換瀏覽器可用同一組同步碼還原。emails 與 AI key 永不備份',
   codeLabel: '同步碼',
   codePlaceholder: '自訂 8–64 字(遺失即無法還原,請妥善保管)',
-  backupButton: '備份至 Cloudflare worker',
+  /* 按鈕標出方向(2026-12-12):兩顆都是單向覆蓋且備份只有一份最新快照,
+     光看「備份」「還原」兩個動詞容易按錯(維護者實機各按錯過一次)。 */
+  backupButton: '備份至 Cloudflare worker(本機 → 備份)',
   backingUpLabel: '備份中…',
   backedUpToast: (d: string) => `已備份至 Cloudflare worker(${d})✅`,
-  restoreButton: '從 Cloudflare worker 還原',
+  restoreButton: '從 Cloudflare worker 還原(備份 → 本機)',
   restoringLabel: '還原中…',
+  comparingLabel: '比對中…',
   confirmTitle: '從 Cloudflare worker 還原',
   /**
    * 還原確認文案:誠實標示備份含哪些獨立鍵內容(日記=篇、便條=張、管線設定=有無)。
@@ -772,11 +775,69 @@ export const LIBRARY_BACKUP_COPY = {
   autoSyncHint: '內容變更後約 30 秒自動備份;開啟網站時也會自動同步一次',
   neverSynced: '尚未同步',
   lastSyncedLabel: (d: string) => `上次同步:${d}`,
-  backupNowButton: '立即備份',
+  backupNowButton: '立即備份(本機 → 備份)',
   disableButton: '停用自動同步',
   disabledToast: '已停用自動同步(同步碼已清除)',
   cloudNewerHint: (d: string) => `Cloudflare worker 有較新的備份(${d})——本機內容較舊`,
   keepLocalButton: '以此機覆蓋備份',
+
+  /**
+   * 覆蓋前的雙向守門(2026-12-12)。備份只保留一份最新快照、沒有版本歷程,兩顆按鈕
+   * 都是單向覆蓋 → 按下之前比對兩側,**將被覆蓋的那一側較新/較多時明確警告**。
+   * `sideLabel` = 會被覆蓋的那一側。只講真的算得出來的事(篇/張數差與最新日記日期),
+   * 兩側篇數相同但內容不同這裡看不出來,故不宣稱「完全相同」——見 services/library/compare.ts。
+   */
+  overwriteWarnTitle: '⚠️ 覆蓋後無法復原',
+  overwriteWarnBody: (
+    sideLabel: string,
+    risk: { diaryLoss: number; noteLoss: number; diaryNewer: boolean },
+    overwriteNewest: string | null,
+    keepNewest: string | null,
+  ) => {
+    const amounts: string[] = [];
+    if (risk.diaryLoss > 0) amounts.push(`日記多 ${risk.diaryLoss} 篇`);
+    if (risk.noteLoss > 0) amounts.push(`便條多 ${risk.noteLoss} 張`);
+    const lines: string[] = [];
+    if (amounts.length) lines.push(`${sideLabel}${amounts.join('、')}`);
+    if (risk.diaryNewer && overwriteNewest) {
+      lines.push(
+        keepNewest
+          ? `${sideLabel}的日記最新到 ${overwriteNewest},要保留的那一側只到 ${keepNewest}`
+          : `${sideLabel}的日記最新到 ${overwriteNewest},要保留的那一側沒有日記`,
+      );
+    }
+    return `${sideLabel}看起來比較新:${lines.join(';')}。覆蓋後這些會消失,而備份只保留最新一份、沒有版本歷程可以復原。`;
+  },
+  /** 方向標籤(帶進上面的文案)。 */
+  sideCloud: '備份端',
+  sideLocal: '這台瀏覽器',
+
+  /** 備份方向的確認 Modal(只在比對出風險時出現;沒風險就直接備份,不加無謂摩擦)。 */
+  confirmBackupTitle: '以本機覆蓋 Cloudflare worker 備份',
+  confirmBackupDesc: (d: string) => `備份端目前的版本:${d}。按下確認就會以這台瀏覽器的內容整份覆蓋過去。`,
+  confirmBackupApply: '仍要以本機覆蓋備份',
+
+  /** 自動同步未啟用時的明確警告(2026-12-12):原本只有中性的說明文案。 */
+  notEnabledWarning: '⚠️ 尚未啟用備份——所有內容只存在這台瀏覽器,清除瀏覽器資料、換機或瀏覽器自動清理都會消失',
+  /** 已啟用時仍要講清楚快照的侷限(誤刪 30 秒後雲端副本同步被覆蓋,是真實事故路徑)。 */
+  noHistoryNote: '備份只保留最新一份、沒有版本歷程:誤刪後下一次自動同步會把雲端副本一併覆蓋——重要時間點請另外下載 JSON 備份留存',
+
+  /** 離線 JSON 備份(services/library/localFile.ts)。 */
+  downloadButton: '⬇️ 下載 JSON 備份',
+  downloadNote: '離線檔沒有加密、內含日記與便條全文,請自行妥善保管(worker 上存的密文才是零知識加密)',
+  downloadedToast: (name: string) => `已下載 ${name} ✅`,
+  importButton: '從 JSON 檔還原',
+  importBadToast: '這個檔案不是本工具的備份(格式不符),已取消還原',
+  importFailToast: '讀取檔案失敗,已取消還原',
+
+  /** 持久化儲存(services/library/persist.ts)。 */
+  persistTitle: '本機資料保護',
+  persistOn: '已啟用:瀏覽器不會在空間不足時自動清除這個網站的資料',
+  persistOff: '未啟用:空間不足時瀏覽器可能自動清除本機資料',
+  persistButton: '要求保護',
+  persistNote: '擋的是瀏覽器的自動清理,擋不住你自己清除網站資料或無痕模式;是否同意由瀏覽器裁決,常用這個網站後再試可能才會通過',
+  persistGrantedToast: '已啟用本機資料保護 ✅',
+  persistDeniedToast: '瀏覽器這次沒有同意持久化(不影響其他功能,之後可再試)',
 };
 
 /**
@@ -939,9 +1000,16 @@ export const NOTES_EXPORT_COPY = {
     '在 app 刪掉的便條不會從 vault 移除——匯出檔是當下的凍結副本',
     '便條改標題會以新檔名寫新檔,舊檔留在原地(凍結)',
     '放在 notes/(不在 raw/ 之下)——Library 的編譯管線不會讀到便條',
+    '「需要寫入」只記在這台瀏覽器(換機或清掉瀏覽器資料會重新列為待寫);匯出時會比對內容,一樣就跳過不重寫',
   ],
   nothingToast: '這個範圍內沒有需要更新的便條',
-  doneToast: (n: number) => `已寫入 ${n} 張便條到 vault ✅`,
+  /* 同日記:內容相同而跳過的張數分開報(戳記遺失時整個範圍都會走這條路)。 */
+  doneToast: (written: number, skipped = 0) =>
+    written === 0
+      ? `vault 內容已是最新,${skipped} 張不需重寫 ✅`
+      : skipped === 0
+        ? `已寫入 ${written} 張便條到 vault ✅`
+        : `已寫入 ${written} 張,另 ${skipped} 張內容相同跳過 ✅`,
   partialToast: (ok: number, failed: number) => `寫入 ${ok} 張,有 ${failed} 張失敗`,
   cancelledToast: '已取消選擇資料夾',
   pickedToast: (name: string) => `已選擇「${name}」,可以開始匯出`,
@@ -1069,17 +1137,28 @@ export const DIARY_EXPORT_COPY = {
   folderLabel: (name: string) => `資料夾:${name}`,
   lastExportLabel: (when: string) => `上次匯出:${when}`,
   neverExported: '還沒匯出過',
-  pendingLabel: (n: number) => (n === 0 ? '沒有需要更新的日期' : `有 ${n} 天需要寫入`),
+  /* 2026-12-11:**天數與篇數兩個都報**(見 vaultMarkdown.pendingExportCounts)——
+     匯出粒度是一天一檔,但使用者數的是篇;同日多筆只報天數會看起來比實際少。 */
+  pendingLabel: (days: number, count: number) =>
+    days === 0 ? '沒有需要更新的日記' : `有 ${days} 天、共 ${count} 篇需要寫入`,
   needPickHint: '每次重開網頁都要再選一次資料夾(網頁無法長期保留資料夾權限)',
   notes: [
     '單向寫入:只建立/更新筆記裡 text-message:diary 標記的區塊,你在 Obsidian 手寫的內容不會被動到',
     '為了併入既有筆記,匯出時 app 會讀取當天那個 .md 檔的內容',
     '在 app 刪掉的日記不會從 vault 移除——匯出檔是當下的凍結副本',
+    '「需要寫入」只記在這台瀏覽器(換機或清掉瀏覽器資料會重新列為待寫);匯出時會比對內容,一樣就跳過不重寫',
   ],
   cancelledToast: '已取消選擇資料夾',
   pickedToast: (name: string) => `已選擇「${name}」,可以開始匯出`,
   nothingToast: '這個範圍內沒有需要更新的日記',
-  doneToast: (n: number) => `已寫入 ${n} 天的日記到 vault ✅`,
+  /* 完成 toast 要把「內容相同而跳過」分開報:戳記遺失時整個範圍都會走這條路
+     (vault 其實已是最新),若只報「已寫入 0 天」會看起來像失敗。 */
+  doneToast: (written: number, skipped = 0) =>
+    written === 0
+      ? `vault 內容已是最新,${skipped} 天不需重寫 ✅`
+      : skipped === 0
+        ? `已寫入 ${written} 天的日記到 vault ✅`
+        : `已寫入 ${written} 天,另 ${skipped} 天內容相同跳過 ✅`,
   partialToast: (ok: number, failed: number) => `寫入 ${ok} 天,有 ${failed} 天失敗`,
   unsupportedTitle: '這個瀏覽器不支援直接寫入資料夾',
   unsupportedDesc: 'Chrome 或 Edge 可直接寫進 vault;此處改為下載一個彙整的 markdown 檔',

@@ -204,6 +204,24 @@ export function datesNeedingExport(
   });
 }
 
+/**
+ * 待寫統計(2026-12-11):**天數與篇數兩個都要報**。
+ * 匯出的粒度是「天」(一天一檔),但使用者心裡的量級是「篇」——同日多筆只算一天,
+ * 只報天數會把「1 天 3 篇」說成「1 天」,看起來比實際少。兩個數字一起給才對得上
+ * 列表上看到的篇數。
+ */
+export function pendingExportCounts(
+  entries: DiaryEntry[],
+  stamps: ExportStamps,
+  range: { from?: string; to?: string } = {},
+): { days: number; entries: number } {
+  const dates = datesNeedingExport(entries, stamps, range);
+  return {
+    days: dates.length,
+    entries: dates.reduce((sum, d) => sum + entriesOfDate(entries, d).length, 0),
+  };
+}
+
 /** 匯出範圍 → 日期界線(`all` 無界線;`year`/`month` 以傳入的今天為基準)。 */
 export function rangeBounds(range: 'all' | 'year' | 'month', today: string): { from?: string; to?: string } {
   if (range === 'year') return { from: `${today.slice(0, 4)}-01-01`, to: `${today.slice(0, 4)}-12-31` };
