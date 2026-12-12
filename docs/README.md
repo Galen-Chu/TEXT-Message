@@ -12,7 +12,7 @@
 | [PIPELINE-PLAN.md](PIPELINE-PLAN.md) | 活躍 | 自動發文管線規劃(P1/P2/P3/P4 ✅,含日記第三源 `diary-ai` 與架構 2 無人值守;P5 待做) |
 | [DIARY-PLAN.md](DIARY-PLAN.md) | 活躍 | 寫日記規劃(P1/D2/P4 一期 ✅;P2 管線串接、P3 匯入、P4 二期候選) |
 | [POST-PLAN.md](POST-PLAN.md) | 活躍 | 貼便條規劃(P1 ✅;P2/P3 候選) |
-| [HISTORY.md](HISTORY.md) | 歷史 | CLAUDE.md 開發時間軸歸檔段(2026-09-07 ~ 2026-10-03:IA 重整/FB 串接/D14);之後條目仍在 CLAUDE.md |
+| [HISTORY.md](HISTORY.md) | 活躍 | 開發時間軸(2026-09-07 起全部;2026-12-12 起新條目直接 append 到此,CLAUDE.md 只留現況與下一步) |
 | [IA-PLAN.md](IA-PLAN.md) | 完結 | IA 重整五期決策(2026-09-07 全數完成) |
 | [LIBRARY-PLAN.md](LIBRARY-PLAN.md) | 完結 | 文管庫功能深化四期決策(2026-09-02) |
 | [DRIVE-PLAN.md](DRIVE-PLAN.md) | 完結 | 雲端列 Drive 一、二期決策(2026-09-08) |
