@@ -55,11 +55,11 @@ npm run test:e2e   # Playwright E2E(serve dist;跑之前先 npm run build)
 - 字體規格稽核=`npm run test:typography`(`scripts/typography-audit.mjs`,2026-11-03:元件不得寫 inline 字級/字重/行高字面值、`index.css` 須引用 token、字重只四級;規格與例外見 `docs/UIUX.md` §六)
 - E2E 跑在 `npm run preview`(含 base 路徑);CI 環境為示範模式建置,不觸碰 Google 網路
 
-## 現況與下一步(2026-12-12)
+## 現況與下一步(2026-12-13)
 
-> 📎 完整開發時間軸(2026-09-07 ~ 2026-12-12)在 `docs/HISTORY.md`;**新條目 append 到該檔,本節只留現況與下一步**。各計畫檔狀態見 `docs/README.md`。
+> 📎 完整開發時間軸(2026-09-07 ~ 2026-12-13)在 `docs/HISTORY.md`;**新條目 append 到該檔,本節只留現況與下一步**。各計畫檔狀態見 `docs/README.md`。
 
-- **現況**:572 測/對比度 32 項/字體稽核/建置/E2E 14 全綠;最新一批=備份卡雙向覆蓋守門+韌性三件+日記/便條匯出篇數判定(2026-12-12)。worker 已上線(部署紀錄 `docs/DEPLOYS.md`)
+- **現況**:582 測/對比度 32 項/字體稽核/建置/E2E 14 全綠;最新一批=寫日記/貼便條頁內備份狀態列+立即備份+分頁隱藏時 flush(2026-12-12 深夜,含修掉「備份成功後 effect 自我重掛→每 30 秒無限備份」的既有缺陷)。worker 已上線(部署紀錄 `docs/DEPLOYS.md`)
 - **已上線主線**:Gmail 唯讀收件匣、Gemini BYOK、YouTube 上傳、Threads/FB 發佈(worker)、文庫雲端備份、雲端列 Drive、家族串接 U2–U4、寫日記 Diary、貼便條 Post、日記/便條匯出 Obsidian、自動發文管線 P1–P4(含架構 2 無人值守)
 - **候選(待維護者拍板)**:PIPELINE P5;DIARY P2 管線串接/P3 匯入/P4 二期;POST P2/P3(細節見各 `docs/*-PLAN.md`)
 
@@ -86,5 +86,6 @@ npm run test:e2e   # Playwright E2E(serve dist;跑之前先 npm run build)
 - **驗部署成敗看線上探針,不看指令跑完**:探測認 bundle 內容字串、不認檔名(CI 注入 env 使 hash ≠ 本地 build);本環境無 `gh` CLI,用公開 API curl
 - **worker 部署**:`worker/wrangler.toml.example` 追蹤佔位符、`worker/wrangler.toml` 被 gitignore 並填真實 KV id;`wrangler deploy` 失敗時錯誤只在輸出最後一行、前面看起來像成功;每次部署在 `docs/DEPLOYS.md` 加一列
 - **新增平台 hook 時同步補 `useAppStore.test.ts` 的 client mock**;「Tests N passed」不等於 run 成功——要看有無 `Errors:` 行
-- vitest 未開 globals → RTL 不自動 cleanup,需 `afterEach(cleanup)`;fake timers 與真實 WebCrypto 並存時,計時器觸發後暫切真實計時器等加密完成再斷言
+- vitest 未開 globals → RTL 不自動 cleanup,需 `afterEach(cleanup)`;fake timers 與真實 WebCrypto 並存時,計時器觸發後暫切真實計時器等加密完成再斷言;**fake/真實計時器期間排程的計時器互不相通**(切過去就推不動對面排的那一個)
+- **state 物件進了 effect 依賴陣列 → 更新時一律「值沒變就回傳同一參照」**:`setX((s) => ({ ...s, f: null }))` 即使 `f` 本來就是 null 也會換新參照 → effect 重掛;若該 effect 會再觸發這個更新就成無限迴圈(2026-12-12 實例:備份成功→每 30 秒無限備份,舊測試看不出來)
 - 無人值守管線(worker 規則+內容池)三條鐵則——決定性佇列 id 冪等、**寧漏不重**(先刪池再寫佇列)、時區存 offset 只做純算術——詳 `docs/BACKEND.md` §11
