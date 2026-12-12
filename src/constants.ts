@@ -856,6 +856,28 @@ export const BACKUP_STATUS_COPY = {
   manageButton: '管理備份',
 };
 
+/**
+ * 頁內備份狀態列(2026-12-12 維護者拍板):寫日記與貼便條的儲存區附近顯示備份現狀,
+ * **只在待備份(含上次失敗)時**多出一顆「立即備份」——讓「寫完就能確定存進去了」。
+ *
+ * 刻意的侷限:
+ * - 只出現在已啟用自動同步的情況(未啟用=去文庫設定,不在內容頁放設定入口);
+ * - **還原與同步碼設定仍只在文庫頁**(UIUX §五 單一操作點,避免兩處狀態不同步);
+ * - 「立即備份」走的是自動同步同一條路徑,**不經覆蓋前比對確認框**——自動路徑本來就
+ *   在覆蓋了,這裡再問一次是假摩擦;真正要防的「舊蓋新」由下面的衝突分支停用按鈕。
+ * - `syncedLabel` 只陳述「上次備份成功的時間」這個事實,不宣稱兩側內容完全一致
+ *   (刪除看不出來,見 services/library/compare.ts 的 hasUnbackedChange)。
+ */
+export const PAGE_BACKUP_LINE_COPY = {
+  syncedLabel: (d: string) => `☁️ 已備份到 ${d}`,
+  pendingLabel: '☁️ 有新內容尚未備份(約 30 秒後自動備份)',
+  neverLabel: '☁️ 尚未備份過',
+  flushButton: '立即備份',
+  flushingLabel: '備份中…',
+  /** 雲端較新 → 自動備份暫停中(防舊蓋新);此處不提供繞過,指回文庫處理。 */
+  conflictLabel: '⚠️ 備份端有較新的版本,自動備份暫停中——請到文庫處理',
+};
+
 /** 草稿頁 AI 產出輔助(文管庫深化第四期:平台變體生成與 hashtag 建議,BYOK)。 */
 export const DRAFT_VARIANTS_COPY = {
   variantsButton: '✨ 產生平台版本',

@@ -114,6 +114,7 @@ import {
   type LibraryPayload,
 } from '../services/library/payload';
 import {
+  hasUnbackedChange,
   localSummary,
   payloadSummary,
   type LibrarySideSummary,
@@ -391,6 +392,9 @@ export function useAppStore() {
   // 持久化儲存現狀(2026-12-12):掛載時讀一次供備份卡顯示;要求保護是使用者按下才做
   // (Firefox 會彈權限提示),見 requestStoragePersist。
   const [storagePersisted, setStoragePersisted] = useState(false);
+  // 頁內「立即備份」進行中(2026-12-12):寫日記/貼便條狀態列的按鈕用,與文庫備份卡的
+  // busyPhase 各自獨立(兩處同時按也只是各自顯示自己的忙碌狀態)。
+  const [libraryFlushBusy, setLibraryFlushBusy] = useState(false);
   // 自動發文管線 P1(PIPELINE-PLAN 架構 1,2026-10-15):併入 v2 持久化;預設關閉(D1 人審窗口)。
   // 此物件只有設定與游標(§3.4 紅線分界)——日誌原文/emails/token 絕不進入。
   const [autoPipeline, setAutoPipeline] = useState<AutoPipeline>(() =>
@@ -1822,7 +1826,10 @@ export function useAppStore() {
     saveStoredSyncCode(c);
     setLibrarySyncCode(c);
     setLibrarySavedAt(payload.savedAt);
-    setLibraryStartup((s) => ({ ...s, newerAt: null }));
+    /* 已經是 null 就回傳同一個物件(2026-12-12 修):libraryStartup 在自動同步 effect 的
+       依賴陣列裡,每次備份成功都換一個新參照會讓 effect 重掛 → 再排一次 30 秒備份 →
+       成功後又重掛……變成永久每 30 秒備份一次。React 對「回傳同一參照」會跳過重渲染。 */
+    setLibraryStartup((s) => (s.newerAt === null ? s : { ...s, newerAt: null }));
     if (!opts?.silent) {
       showToast(LIBRARY_BACKUP_COPY.backedUpToast(new Date(payload.savedAt).toLocaleString('zh-TW')));
     }
@@ -1988,7 +1995,7 @@ export function useAppStore() {
     setDraftText(p.draftText);
     setDraftPlatforms(p.draftPlatforms);
     setLibrarySavedAt(p.savedAt);
-    setLibraryStartup((s) => ({ ...s, newerAt: null }));
+    setLibraryStartup((s) => (s.newerAt === null ? s : { ...s, newerAt: null }));
     showToast(LIBRARY_BACKUP_COPY.restoredToast);
     return true;
   };
@@ -1997,7 +2004,7 @@ export function useAppStore() {
   const disableAutoSync = () => {
     clearStoredSyncCode();
     setLibrarySyncCode('');
-    setLibraryStartup((s) => ({ ...s, newerAt: null }));
+    setLibraryStartup((s) => (s.newerAt === null ? s : { ...s, newerAt: null }));
     showToast(LIBRARY_BACKUP_COPY.disabledToast);
   };
 
@@ -2056,10 +2063,28 @@ export function useAppStore() {
       return;
     }
     clearTimeout(autoSyncTimer.current);
-    autoSyncTimer.current = setTimeout(() => {
+    /* fired 一次性旗標:計時器與「分頁隱藏」兩個觸發點共用同一次備份,
+       誰先到都算——否則隱藏時寫出去之後,30 秒的計時器還會再送一次。 */
+    let fired = false;
+    const fire = () => {
+      if (fired) return;
+      fired = true;
+      clearTimeout(autoSyncTimer.current);
       void backupLibraryToCloud(librarySyncCode, { silent: true });
-    }, 30_000);
-    return () => clearTimeout(autoSyncTimer.current);
+    };
+    autoSyncTimer.current = setTimeout(fire, 30_000);
+    /* 分頁隱藏時 flush(2026-12-12 拍板):切走/關掉分頁可能就不再回來,
+       debounce 還沒到的那一次備份原本就這樣沒了(資料仍在 localStorage,
+       但雲端副本會落後一個版本)。**盡力而為**——關閉分頁時能不能把請求送完由瀏覽器決定。
+       這個 effect 只在內容真的變動(或啟動完成)後掛上,所以不會每次切分頁都備份。 */
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') fire();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearTimeout(autoSyncTimer.current);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
     // 內容欄位與一期持久化 effect 同步集合,加 diaryEntries 與 notes(D2:兩者也在備份內容裡)
     // 與 autoPipeline(2026-11-02:設定+素材游標隨備份——改時間/來源/選日誌 Doc 後也會 30 秒備份);
     // backupLibraryToCloud 讀最新 state(閉包經重渲染更新)
@@ -2069,6 +2094,31 @@ export function useAppStore() {
     selectedMailId, draftKind, aiRole, aiLanguage, driveStyleSamples, driveStyleEnabled,
     drafts, activeDraftId, activeTemplateId, diaryEntries, notes, autoPipeline, librarySyncCode, libraryStartup,
   ]);
+
+  /**
+   * 頁內備份狀態列(2026-12-12 拍板):寫日記/貼便條的儲存區附近用。
+   * 待備份判定走內容自己的 updatedAt(重開頁仍算得出來、失敗時自動維持 true),
+   * 侷限見 compare.ts 的 hasUnbackedChange;未啟用自動同步時整列不顯示。
+   */
+  const libraryAutoSyncOn = BACKEND_ENABLED && !!librarySyncCode;
+  const diaryBackupPending = libraryAutoSyncOn && hasUnbackedChange(diaryEntries, librarySavedAt);
+  const notesBackupPending = libraryAutoSyncOn && hasUnbackedChange(notes, librarySavedAt);
+
+  /**
+   * 「立即備份」= 把 debounce flush 掉,走自動同步同一條路徑(成功會 toast,按下要有回饋)。
+   * **刻意不經 backupPreflight 覆蓋前比對**:自動路徑本來就在覆蓋,這裡再問一次是假摩擦。
+   * 真正要防的「舊蓋新」由 newerAt 守門——雲端較新時直接不做,UI 也會停用按鈕並指回文庫。
+   */
+  const flushLibraryBackup = async (): Promise<boolean> => {
+    if (!libraryAutoSyncOn || libraryStartup.newerAt !== null || libraryFlushBusy) return false;
+    clearTimeout(autoSyncTimer.current);
+    setLibraryFlushBusy(true);
+    try {
+      return await backupLibraryToCloud(librarySyncCode);
+    } finally {
+      setLibraryFlushBusy(false);
+    }
+  };
 
   /** Drive 風格樣本(DRIVE-PLAN D6;上限 2026-11-25 由 3 放寬為 10——單篇截 800 字控制 prompt 長度)。 */
   const toggleDriveStyleSample = (doc: { id: string; name: string; mimeType: string }) => {
@@ -2418,6 +2468,12 @@ export function useAppStore() {
     librarySyncCode,
     librarySavedAt,
     libraryCloudNewer: libraryStartup.newerAt,
+    /** 頁內備份狀態列(寫日記/貼便條):自動同步是否啟用 + 這一頁有沒有待備份內容。 */
+    libraryAutoSyncOn,
+    diaryBackupPending,
+    notesBackupPending,
+    libraryFlushBusy,
+    flushLibraryBackup,
     disableAutoSync,
     autoPipeline,
     updateAutoPipeline,

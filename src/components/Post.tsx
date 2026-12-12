@@ -20,6 +20,7 @@ import {
 import { notesNeedingExport } from '../services/notes/vaultMarkdown';
 import type { Note, NoteKind } from '../types';
 import { shortDateTimeLabel, toISODate } from '../utils/date';
+import BackupLine from './BackupLine';
 import Modal from './Modal';
 
 /**
@@ -209,6 +210,8 @@ export default function Post({ store }: { store: AppStore }) {
             {NOTES_COPY.saveButton}
           </button>
         </div>
+        {/* 備份狀態列(2026-12-12):與寫日記同一支元件 */}
+        <BackupLine store={store} pending={store.notesBackupPending} />
       </div>
 
       {store.notes.length > 0 && (

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { DiaryEntry, Note } from '../../types';
-import { localSummary, overwriteRisk, payloadSummary, type LibrarySideSummary } from './compare';
+import {
+  hasUnbackedChange,
+  localSummary,
+  overwriteRisk,
+  payloadSummary,
+  type LibrarySideSummary,
+} from './compare';
 
 const side = (p: Partial<LibrarySideSummary>): LibrarySideSummary => ({
   savedAt: 0,
@@ -153,5 +159,39 @@ describe('localSummary / payloadSummary', () => {
       notes: [note('a'), note('b')],
     });
     expect(s).toEqual({ savedAt: 7, diaryCount: 2, diaryNewest: '2026-12-09', noteCount: 2 });
+  });
+});
+
+describe('hasUnbackedChange', () => {
+  const at = (updatedAt: number) => ({ updatedAt });
+
+  it('沒有內容 = 沒有待備份(新使用者不該看到待備份)', () => {
+    expect(hasUnbackedChange([], 0)).toBe(false);
+    expect(hasUnbackedChange([], 1000)).toBe(false);
+  });
+
+  it('有內容但從未備份成功過 → 待備份', () => {
+    expect(hasUnbackedChange([at(500)], 0)).toBe(true);
+  });
+
+  it('最後一次修改晚於上次備份 → 待備份', () => {
+    expect(hasUnbackedChange([at(100), at(900)], 500)).toBe(true);
+  });
+
+  it('全部修改都早於上次備份 → 已備份', () => {
+    expect(hasUnbackedChange([at(100), at(200)], 500)).toBe(false);
+  });
+
+  it('同一毫秒不算更新(備份自己蓋的時間戳不該立刻又變待備份)', () => {
+    expect(hasUnbackedChange([at(500)], 500)).toBe(false);
+  });
+
+  it('壞形狀的 updatedAt 忽略,不會誤判成待備份', () => {
+    expect(hasUnbackedChange([{ updatedAt: 'x' }, { updatedAt: undefined }], 500)).toBe(false);
+  });
+
+  it('壞掉的備份時間戳(NaN/負數)當成沒備份過', () => {
+    expect(hasUnbackedChange([at(100)], Number.NaN)).toBe(true);
+    expect(hasUnbackedChange([at(100)], -1)).toBe(true);
   });
 });

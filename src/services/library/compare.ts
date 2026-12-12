@@ -79,6 +79,26 @@ export function payloadSummary(p: Pick<LibraryPayload, 'savedAt' | 'diary' | 'no
   };
 }
 
+/**
+ * 「這批內容裡有沒有比上次備份更新的」(2026-12-12 狀態列)。
+ *
+ * 用內容自己的 `updatedAt` 對上次備份成功的時間戳比較,而不是另記一個 dirty 旗標——
+ * 這樣**重新開頁也算得出來**(關掉分頁的那 30 秒缺口若沒 flush 成功,下次進站仍看得到待備份)。
+ * 備份失敗時 savedAt 不前進,所以「失敗」自動維持 true,不必額外記失敗狀態。
+ *
+ * **看不出刪除**:刪掉一篇不會動到任何 updatedAt,此時雲端還留著那篇(多、不是少),
+ * 不算資料損失;文案因此只說「已備份到某時間」這個事實,不宣稱兩側完全一致。
+ */
+export function hasUnbackedChange(
+  items: ReadonlyArray<{ updatedAt?: unknown }>,
+  savedAt: number,
+): boolean {
+  if (!items.length) return false;
+  // 從未備份成功過(或時間戳壞掉)而本機已經有內容 → 一定還沒備份
+  if (!Number.isFinite(savedAt) || savedAt <= 0) return true;
+  return items.some((i) => typeof i.updatedAt === 'number' && i.updatedAt > savedAt);
+}
+
 /** 最新日期;壞形狀的單筆(date 非字串)忽略,與 storage 層的防禦式解析一致。 */
 function newestDate(diary: DiaryEntry[]): string | null {
   let newest: string | null = null;

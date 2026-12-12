@@ -17,6 +17,7 @@ import { isVaultExportSupported } from '../services/diary/vaultFs';
 import { pendingExportCounts, rangeBounds } from '../services/diary/vaultMarkdown';
 import type { DiaryEntry, DiarySectionKey } from '../types';
 import { shortDateTimeLabel, toISODate } from '../utils/date';
+import BackupLine from './BackupLine';
 import GeminiKeyModal from './GeminiKeyModal';
 import Modal from './Modal';
 
@@ -258,6 +259,8 @@ export default function Diary({ store }: { store: AppStore }) {
             {DIARY_COPY.saveButton}
           </button>
         </div>
+        {/* 備份狀態列(2026-12-12):存完就在同一張卡看到有沒有進到雲端備份 */}
+        <BackupLine store={store} pending={store.diaryBackupPending} />
       </div>
 
       {store.diaryEntries.length > 0 && (

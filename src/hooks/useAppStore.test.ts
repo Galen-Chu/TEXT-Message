@@ -1499,6 +1499,120 @@ describe('useAppStore:文庫雲端備份二期(自動同步,2026-10-06)', () => 
 });
 
 /**
+ * 頁內備份狀態列與 flush(2026-12-12 拍板):寫日記/貼便條的儲存區旁顯示備份現狀,
+ * 待備份時才多出「立即備份」;另補「分頁隱藏時 flush」把 30 秒缺口修掉。
+ * 這裡守三件真的會壞的事:①備份成功不得讓自動同步 effect 自我重掛(每 30 秒無限備份)、
+ * ②待備份旗標要隨內容/備份正確翻面、③雲端較新時 flush 必須不動作(防舊蓋新)。
+ */
+describe('useAppStore:頁內備份狀態列與 flush(2026-12-12)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('待備份旗標:新增日記 → 日記待備份(便條不受影響);flush 後清掉', async () => {
+    seedEmptyDrafts();
+    vi.mocked(libraryLoad).mockResolvedValue({ ok: false, code: 'not_found' });
+    vi.mocked(librarySave).mockResolvedValue({ ok: true, data: { savedAt: 1 } });
+
+    const { result } = renderHook(() => useAppStore());
+    // 先手動備份一次:啟用自動同步(狀態列只在已啟用時出現)
+    await act(async () => {
+      await result.current.backupLibraryToCloud('page-line-code');
+    });
+    expect(result.current.libraryAutoSyncOn).toBe(true);
+    expect(result.current.diaryBackupPending).toBe(false);
+
+    // 讓時鐘前進一點再寫入:updatedAt 必須晚於 savedAt(同毫秒不算更新)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5));
+    });
+    act(() => {
+      result.current.addDiaryEntry({ date: '2026-12-12', title: '測試', body: 'x'.repeat(100) });
+    });
+    expect(result.current.diaryBackupPending).toBe(true);
+    expect(result.current.notesBackupPending).toBe(false);
+
+    vi.mocked(librarySave).mockClear();
+    await act(async () => {
+      await result.current.flushLibraryBackup();
+    });
+    expect(librarySave).toHaveBeenCalledTimes(1);
+    expect(result.current.diaryBackupPending).toBe(false);
+  });
+
+  it('雲端較新時 flushLibraryBackup 不動作(防舊蓋新,改由文庫雙向守門處理)', async () => {
+    localStorage.setItem('text-message:library-code', 'conflict-flush-code');
+    vi.mocked(libraryLoad).mockResolvedValue({
+      ok: true,
+      data: { v: 1, data: 'eA==', iv: 'aXY=', savedAt: 1896500000000 },
+    });
+    vi.mocked(librarySave).mockResolvedValue({ ok: true, data: { savedAt: 1 } });
+
+    const { result } = renderHook(() => useAppStore());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(result.current.libraryCloudNewer).toBe(1896500000000);
+
+    let ok: boolean | undefined;
+    await act(async () => {
+      ok = await result.current.flushLibraryBackup();
+    });
+    expect(ok).toBe(false);
+    expect(librarySave).not.toHaveBeenCalled();
+  });
+
+  it('分頁隱藏時 flush:不等 30 秒就靜默備份,重複隱藏不重複送', async () => {
+    vi.useFakeTimers();
+    seedEmptyDrafts();
+    localStorage.setItem('text-message:library-code', 'hide-flush-code');
+    // 受控 promise 停在 libraryLoad:確保 30 秒計時器在 fake timers 下排程後才放行
+    let releaseStartup!: (v: unknown) => void;
+    vi.mocked(libraryLoad).mockImplementation(
+      (() => new Promise((res) => { releaseStartup = res; })) as unknown as typeof libraryLoad,
+    );
+    vi.mocked(librarySave).mockResolvedValue({ ok: true, data: { savedAt: 1 } });
+
+    renderHook(() => useAppStore());
+    vi.useRealTimers();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    vi.useFakeTimers();
+    await act(async () => {
+      releaseStartup({ ok: false, code: 'not_found' });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(librarySave).not.toHaveBeenCalled();
+
+    // jsdom 預設 visible;蓋掉 getter 模擬切走/關掉分頁
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    try {
+      vi.useRealTimers();
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await new Promise((r) => setTimeout(r, 600));
+      });
+      expect(librarySave).toHaveBeenCalledTimes(1);
+
+      /* 再隱藏一次不該又送一份。這一條同時是「備份成功不得讓 effect 自我重掛」的回歸守門:
+         backupLibraryToCloud 成功後若 setLibraryStartup 每次都換新物件(libraryStartup 在
+         自動同步 effect 的依賴陣列裡),effect 會重掛 → 重新註冊 fired=false 的監聽器 →
+         這次 dispatch 就會送出第二份(而且 30 秒計時器也會跟著永久重排,每 30 秒備份一次)。 */
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await new Promise((r) => setTimeout(r, 400));
+      });
+      expect(librarySave).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+});
+
+/**
  * 日記匯出到 vault(DIARY-PLAN D7):用假的 File System Access handle 跑完整流程。
  * 這裡守的是三件真的會壞的事:①既有檔案走 splice(手寫內容不能被動到)、
  * ②沒有檔案才新建、③戳記讓第二次按下不重寫(增量)。
