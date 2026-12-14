@@ -130,3 +130,10 @@
 
 **2026-12-13(同日續):三庫家族交接收件匣打通(配合聲管庫 V2;620 測/+1)。**`services/family/config.ts` 與 `handoff.ts` 將 `FamilyProduct` 擴為 `'text-message' | 'media-message' | 'voices-message'` 並補齊讀取端 `loadInbox`/`takeHandoff`(鏡像媒管庫);`useAppStore` 與文庫 `FamilyCard` 監聽 `storage`/`focus` 即時接收聲管庫 V2 送來的語音逐字稿/貼文草稿,可一鍵「套用到編發器」直接進入改寫/排程流程或「捨棄」(僅文字交接、音檔絕不跨庫;worker 零改動)。620 測/對比度 32 項/字體稽核/建置/E2E 14 全綠。
 
+**2026-12-14:CI #114 紅燈排查——啟動比對測試被真實 WebCrypto 搶跑(閃爍非回歸;只動測試檔,620 測數量不變)。**
+①**判定為閃爍**:#114(`b5a6148`)與 #113(`7075022`)**都是空 commit**(`git show --stat` 無任何檔案),同一棵樹一紅一綠。失敗點取自 check-run annotation:`src/hooks/useAppStore.test.ts` 的「啟動比對:雲端較新 → cloudNewer 提示、不自動上傳(防舊蓋新)」,`AssertionError: expected null to be 1896500000000`。成因=啟動比對 effect 的前置 `codeIdOf()` 是**真實 WebCrypto**,原測試只靠 `vi.advanceTimersByTimeAsync(31_000)` 推進就斷言,runner 一忙就搶跑讀到 `null`(同 describe 下一支測試反而早已照「切真實計時器等 WebCrypto」那條做,這支是漏網的)。
+②**部署影響**:`npm test` 是 `build-deploy` 的 step 8,失敗使 step 9–18(對比度/字體/build/Playwright/configure-upload-deploy-pages)**全部 skipped → #114 完全沒有部署**;但因該 commit 是空的,線上內容仍是正確的最新版——探針 `assets/index-9nKpknjb.js`(525 875 bytes)命中 `來自家族的待取用文案`/`套用到編發器`/`有新內容尚未備份`/`立即備份`。
+③**修法(只改測試檔)**:改用受控 promise 停在 `libraryLoad`,以 `waitFor(() => expect(libraryLoad).toHaveBeenCalled())` 等到衍生真的走完(**不等固定秒數**),再 `useFakeTimers()` 放行啟動比對 → 30 秒計時器確定排在 fake timers 底下 → 推 31 秒驗「不自動上傳」;最後切回真實計時器留 500 ms settle 空窗才做負向斷言。
+④**mutation 實測(拿掉 `libraryStartup.newerAt !== null` 守門)**:補 settle 空窗**之前**,紅的是「下一支測試」(`expected 1 times, got 2 times`——前一支測試遺留的加密備份在下一支才 resolve);補之後才在本測試正確報 `not.toHaveBeenCalled` 紅。兩個教訓已蒸餾進 CLAUDE.md 地雷。
+⑤**閘門**:620 測(零 `Errors:`)/對比度 32 項/字體稽核/建置 exit 0/E2E 14 全綠;另以 8 個 CPU busy-loop 壓測本機重跑 3 輪仍全綠——屬「本機快環境不重現」的已知類別,故靠結構修正而非重跑碰運氣。**維護者待辦**:#114 可在 Actions 介面 **Re-run failed jobs** 轉綠(或等下一次實質 push 一併驗證);`worker/` 第 10 列待部署不受本批影響。
+

@@ -87,5 +87,6 @@ npm run test:e2e   # Playwright E2E(serve dist;跑之前先 npm run build)
 - **worker 部署**:`worker/wrangler.toml.example` 追蹤佔位符、`worker/wrangler.toml` 被 gitignore 並填真實 KV id;`wrangler deploy` 失敗時錯誤只在輸出最後一行、前面看起來像成功;每次部署在 `docs/DEPLOYS.md` 加一列
 - **新增平台 hook 時同步補 `useAppStore.test.ts` 的 client mock**;「Tests N passed」不等於 run 成功——要看有無 `Errors:` 行
 - vitest 未開 globals → RTL 不自動 cleanup,需 `afterEach(cleanup)`;fake timers 與真實 WebCrypto 並存時,計時器觸發後暫切真實計時器等加密完成再斷言;**fake/真實計時器期間排程的計時器互不相通**(切過去就推不動對面排的那一個)
+- **等非同步前置用「等可觀察事件」不用固定秒數**(等 mock 被呼叫,不等 150 ms);**負向斷言配 fake timers 可能是空包彈**——真實 crypto 還沒 settle,`not.toHaveBeenCalled` 必過,錯誤會漏到下一支測試才爆(2026-12-14 CI #114:同一棵樹 #113 綠 #114 紅)
 - **state 物件進了 effect 依賴陣列 → 更新時一律「值沒變就回傳同一參照」**:`setX((s) => ({ ...s, f: null }))` 即使 `f` 本來就是 null 也會換新參照 → effect 重掛;若該 effect 會再觸發這個更新就成無限迴圈(2026-12-12 實例:備份成功→每 30 秒無限備份,舊測試看不出來)
 - 無人值守管線(worker 規則+內容池)三條鐵則——決定性佇列 id 冪等、**寧漏不重**(先刪池再寫佇列)、時區存 offset 只做純算術——詳 `docs/BACKEND.md` §11

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** 草稿管理測試前種入空 drafts:隔離「全新使用者預設範本」行為,聚焦被測邏輯。 */
@@ -1399,19 +1399,41 @@ describe('useAppStore:文庫雲端備份二期(自動同步,2026-10-06)', () => 
   });
 
   it('啟動比對:雲端較新 → cloudNewer 提示、不自動上傳(防舊蓋新)', async () => {
-    vi.useFakeTimers();
+    vi.useRealTimers();
     localStorage.setItem('text-message:library-code', 'auto-code-2026');
-    vi.mocked(libraryLoad).mockResolvedValue({
-      ok: true,
-      data: { v: 1, data: 'eA==', iv: 'aXY=', savedAt: 1896500000000 },
+    /* 啟動比對以受控 promise 停在 libraryLoad(與下一支測試同一套路):
+       ①前置的 codeId 衍生是**真實 WebCrypto**,只靠 advanceTimersByTimeAsync 推進不保證等得到
+         ——CI #114(2026-12-14)就在這裡搶跑讀到 null,而同一棵樹的 #113 是綠的;
+       ②「雲端較新 → 不自動上傳」要有牙齒,30 秒計時器必須在 fake timers 底下才排程
+         (真實計時器排的那一個,切到 fake 之後推不動)。 */
+    let releaseStartup!: (v: unknown) => void;
+    const startupLoad = new Promise((res) => {
+      releaseStartup = res;
     });
+    vi.mocked(libraryLoad).mockImplementation((() => startupLoad) as unknown as typeof libraryLoad);
     vi.mocked(librarySave).mockResolvedValue({ ok: true, data: { savedAt: 1 } });
 
     const { result } = renderHook(() => useAppStore());
+    // 不用固定秒數等衍生:等到真的呼叫了 libraryLoad 才切換計時器
+    await waitFor(() => expect(libraryLoad).toHaveBeenCalled());
+
+    vi.useFakeTimers();
+    await act(async () => {
+      releaseStartup({ ok: true, data: { v: 1, data: 'eA==', iv: 'aXY=', savedAt: 1896500000000 } });
+      await startupLoad;
+    });
+    expect(result.current.libraryCloudNewer).toBe(1896500000000);
+
+    // 雲端較新期間:即使推過 debounce 的 30 秒也不得自動上傳
     await act(async () => {
       await vi.advanceTimersByTimeAsync(31_000);
     });
-    expect(result.current.libraryCloudNewer).toBe(1896500000000);
+    /* 備份本身是真實 WebCrypto:推完 30 秒還要給它一段真實時間 settle,否則「沒呼叫
+       librarySave」只是還沒輪到——負向斷言成空包彈,真出錯還會漏到下一支測試才爆。 */
+    vi.useRealTimers();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 500));
+    });
     expect(librarySave).not.toHaveBeenCalled();
   });
 
