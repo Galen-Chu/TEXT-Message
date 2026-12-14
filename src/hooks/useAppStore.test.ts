@@ -69,6 +69,10 @@ vi.mock('../services/backend/client', async (importOriginal) => {
     // 互動唯讀代讀是「按下才讀」,目前不會在掛載時發請求;仍先 stub 住,
     // 以免日後改成自動讀時重演上面那次只在 CI 現形的紅燈
     fetchThreadsInteractions: vi.fn(async () => ({ ok: true, data: { items: [], scanned: 0 } })),
+    fetchThreadsQuota: vi.fn(async () => ({
+      ok: true,
+      data: { usage: 0, total: 250, durationSec: 86400, remaining: 250 },
+    })),
     // 管線 A 測試(2026-11-25)需要 Threads 佇列讀寫;未 stub 會真的 fetch worker.test
     listThreadsQueue: vi.fn(async () => ({ ok: true, data: { items: [] } })),
     scheduleThreadsPost: vi.fn(async () => ({ ok: true, data: { itemId: 'q-test' } })),

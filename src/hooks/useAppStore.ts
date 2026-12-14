@@ -284,6 +284,10 @@ function cleanVariants(
   return Object.keys(cleaned).length ? cleaned : undefined;
 }
 
+function toWorkerPlatform(p: PlatformKey): 'threads' | 'facebook' | 'linkedin' {
+  return p === 'fb' ? 'facebook' : p === 'linkedin' ? 'linkedin' : 'threads';
+}
+
 export function useAppStore() {
   const weekDates = getWeekDates();
   const gmail = useGmail();
@@ -292,7 +296,6 @@ export function useAppStore() {
   const facebookProxy = useFacebookProxy();
   const linkedinProxy = useLinkedInProxy();
   const drive = useDrive();
-  const cloudPipeline = useCloudPipeline();
 
   const [activeTab, setActiveTab] = useState<Tab>('dashboard');
   const [demoEmails] = useState<Email[]>(initialEmails);
@@ -400,6 +403,14 @@ export function useAppStore() {
   const [autoPipeline, setAutoPipeline] = useState<AutoPipeline>(() =>
     loadPersistedValue<AutoPipeline>('autoPipeline', DEFAULT_AUTO_PIPELINE, isValidAutoPipeline),
   );
+  const pipelineWorkerPlatform = toWorkerPlatform(autoPipeline.platform);
+  const cloudPipeline = useCloudPipeline(pipelineWorkerPlatform);
+  const pipelinePlatformConnected =
+    autoPipeline.platform === 'fb'
+      ? facebookProxy.status === 'connected'
+      : autoPipeline.platform === 'linkedin'
+        ? linkedinProxy.status === 'connected'
+        : threadsProxy.status === 'connected';
   /** 補糧進行中防連點;掛起時掛載不重跑。 */
   const pipelineBusyRef = useRef(false);
 
@@ -1548,12 +1559,22 @@ export function useAppStore() {
   const topUpPipeline = async (): Promise<number> => {
     if (pipelineBusyRef.current) return -1;
     if (!autoPipeline.enabled || !BACKEND_ENABLED) return -1;
-    if (threadsProxy.status !== 'connected') return -1;
+    if (!pipelinePlatformConnected) return -1;
+    const platform = autoPipeline.platform;
+    const workerPlatform = toWorkerPlatform(platform);
+    const scheduleForPlatform = (text: string, publishAt: number) =>
+      workerPlatform === 'facebook'
+        ? facebookProxy.schedule(text, publishAt)
+        : workerPlatform === 'linkedin'
+          ? linkedinProxy.schedule(text, publishAt)
+          : threadsProxy.schedule(text, publishAt);
     pipelineBusyRef.current = true;
     try {
       await threadsProxy.loadQueue();
       const queued = queuedLocalDates(
-        threadsProxy.queue.filter((i) => i.status === 'pending'),
+        threadsProxy.queue.filter(
+          (i) => i.status === 'pending' && (i.platform ?? 'threads') === workerPlatform,
+        ),
       );
       // skipDates=雲端已排 ∪ queuedThrough(含)以前——兩道保險:佇列讀取失敗至少擋住游標內
       const through = maxDate([autoPipeline.queuedThrough, ...queued]);
@@ -1577,12 +1598,12 @@ export function useAppStore() {
       if (material.kind === 'ai') {
         const generated = await generatePostsFromEntries(
           material.entries,
-          PLATFORM_META.threads.limit,
+          PLATFORM_META[platform].limit,
         );
         let scheduled = 0;
         const usedDates = [...autoPipeline.usedJournalDates];
         for (let i = 0; i < generated.length; i++) {
-          const q = await threadsProxy.schedule(generated[i].text, plan[i].publishAt);
+          const q = await scheduleForPlatform(generated[i].text, plan[i].publishAt);
           if (q?.ok) {
             scheduled += 1;
             usedDates.push(generated[i].date); // 只有成功排程才標記已用
@@ -1606,7 +1627,7 @@ export function useAppStore() {
 
       let scheduled = 0;
       for (let i = 0; i < material.picked.length; i++) {
-        const r = await threadsProxy.schedule(material.picked[i].text, plan[i].publishAt);
+        const r = await scheduleForPlatform(material.picked[i].text, plan[i].publishAt);
         if (r?.ok) scheduled += 1;
       }
       if (scheduled > 0) {
@@ -1630,15 +1651,15 @@ export function useAppStore() {
   };
 
   /**
-   * 補池(架構 2 / P4):把生成好的貼文成品送進 worker 內容池——worker 到點自己取一篇排進佇列。
-   * 與 topUpPipeline **互斥**(見上方分模式說明),由 `autoPipeline.mode` 決定走哪條。
+   * 補池(架構 2 / P4 + P4b 多平台):把生成好的貼文成品送進該平台的 worker 內容池——
+   * worker 到點自己取一篇排進佇列。與 topUpPipeline **互斥**(見上方分模式說明)。
    * 回傳補了幾筆;-1=前置不符/忙碌/寫入失敗,-2/-3/0 同 topUpPipeline 的語意。
    * 冪等:補幾筆由「想備的天數 − 池內現有」算出(poolTopUpCount),池裡還在的就是備糧,不重複備。
    */
   const fillPool = async (): Promise<number> => {
     if (pipelineBusyRef.current) return -1;
     if (!autoPipeline.enabled || !BACKEND_ENABLED) return -1;
-    if (threadsProxy.status !== 'connected') return -1;
+    if (!pipelinePlatformConnected) return -1;
     pipelineBusyRef.current = true;
     try {
       // 存量一定要用 loadPool 的**回傳值**:同一個 async 流程裡讀 state 會讀到舊值
@@ -1661,6 +1682,7 @@ export function useAppStore() {
       if (!material.ok) return material.code;
 
       const platform = autoPipeline.platform;
+      const workerPlatform = toWorkerPlatform(platform);
       const texts: string[] = [];
       const dates: string[] = []; // AI 來源的素材日期(與 texts 同序;範本來源留空)
       if (material.kind === 'ai') {
@@ -1678,7 +1700,11 @@ export function useAppStore() {
         showToast(PIPELINE_COPY.fillFailedToast);
         return 0;
       }
-      const r = await cloudPipeline.addToPool({ texts, platform, source: autoPipeline.source });
+      const r = await cloudPipeline.addToPool({
+        texts,
+        platform: workerPlatform,
+        source: autoPipeline.source,
+      });
       if (!r) return -1; // 連點被同步鎖忽略(呼叫端靜默返回,不視為錯誤)
       if (!r.ok) {
         showToast(
@@ -1712,7 +1738,7 @@ export function useAppStore() {
   const saveCloudRule = async (enabled: boolean): Promise<boolean> => {
     const r = await cloudPipeline.saveRule({
       enabled,
-      platform: autoPipeline.platform,
+      platform: toWorkerPlatform(autoPipeline.platform),
       time: autoPipeline.time,
     });
     if (!r) return false; // 連點被同步鎖忽略
@@ -1738,14 +1764,14 @@ export function useAppStore() {
     if (r?.ok) showToast(PIPELINE_COPY.poolClearedToast(r.data.removed));
   };
 
-  // 開站補糧(架構 1 的「週期性」):管線開啟且後端/Threads 就緒時掛載即補一次;
-  // 未就緒(未連 Threads)不報錯——Settings 卡會誠實顯示前置狀態。
+  // 開站補糧(架構 1 的「週期性」):管線開啟且後端/目標平台就緒時掛載即補一次;
+  // 未就緒不報錯——Settings 卡會誠實顯示前置狀態。
   const pipelineBootRef = useRef(false);
   useEffect(() => {
     if (pipelineBootRef.current) return;
     pipelineBootRef.current = true;
     if (!autoPipeline.enabled || !BACKEND_ENABLED) return;
-    if (threadsProxy.status === 'connected') {
+    if (pipelinePlatformConnected) {
       // 兩模式互斥:cloud-rule 只補池,prefill 只預排佇列(同時跑=同一天重複發文)
       if (pipelineMode(autoPipeline) === 'cloud-rule') void fillPool();
       else void topUpPipeline();
@@ -2480,6 +2506,7 @@ export function useAppStore() {
     topUpPipeline,
     /** 交付模式(架構 2 / P4):舊資料與未設定一律 'prefill'(既有行為)。 */
     pipelineModeValue: pipelineMode(autoPipeline),
+    pipelinePlatformConnected,
     cloudPipeline,
     fillPool,
     saveCloudRule,
@@ -2497,7 +2524,10 @@ export function useAppStore() {
       }
       const tomorrow = tomorrowISO();
       const item = threadsProxy.queue.find(
-        (i) => i.status === 'pending' && toISODate(new Date(i.publishAt)) === tomorrow,
+        (i) =>
+          i.status === 'pending' &&
+          (i.platform ?? 'threads') === pipelineWorkerPlatform &&
+          toISODate(new Date(i.publishAt)) === tomorrow,
       );
       return item ? { text: item.text } : null;
     })(),

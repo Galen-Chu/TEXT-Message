@@ -10,6 +10,7 @@ import {
   checkThreadsStatus,
   disconnectThreads,
   fetchThreadsInteractions,
+  fetchThreadsQuota,
   listThreadsQueue,
   publishThreadsNow,
   scheduleThreadsPost,
@@ -18,6 +19,7 @@ import {
   type BackendResult,
   type ThreadsInteractionView,
   type ThreadsQueueItemView,
+  type ThreadsQuotaView,
 } from '../services/backend/client';
 import { BACKEND_API_BASE, BACKEND_ENABLED } from '../services/backend/config';
 import { getInstallId } from '../services/backend/installId';
@@ -57,6 +59,11 @@ export interface UseThreadsProxyResult {
   loadInteractions: () => Promise<void>;
   /** 標記為已讀(以本機時間為基準寫入時間戳;只落地時間戳,不落地互動內容)。 */
   markInteractionsSeen: () => void;
+  /** Threads 24h 發佈額度(P5,按下才查、不落地)。 */
+  quota: ThreadsQuotaView | null;
+  quotaLoading: boolean;
+  quotaError: BackendErrorCode | null;
+  loadQuota: () => Promise<void>;
 }
 
 export function useThreadsProxy(): UseThreadsProxyResult {
@@ -190,6 +197,27 @@ export function useThreadsProxy(): UseThreadsProxyResult {
   const [seenAt, setSeenAt] = useState(() => (BACKEND_ENABLED ? readSeenAt() : 0));
   const interactionsReqId = useRef(0);
 
+  // ── 24h 發佈額度唯讀查詢(PIPELINE-PLAN P5,2026-12-13)──
+  const [quota, setQuota] = useState<ThreadsQuotaView | null>(null);
+  const [quotaLoading, setQuotaLoading] = useState(false);
+  const [quotaError, setQuotaError] = useState<BackendErrorCode | null>(null);
+  const quotaReqId = useRef(0);
+
+  const loadQuota = useCallback(async () => {
+    if (!BACKEND_ENABLED) return;
+    const id = ++quotaReqId.current;
+    setQuotaLoading(true);
+    const r = await fetchThreadsQuota({ base: BACKEND_API_BASE, installId });
+    if (id !== quotaReqId.current) return;
+    setQuotaLoading(false);
+    if (r.ok) {
+      setQuota(r.data);
+      setQuotaError(null);
+    } else {
+      setQuotaError(r.code);
+    }
+  }, [installId]);
+
   const disconnect = useCallback(async (): Promise<BackendResult<{ ok: boolean }>> => {
     if (!BACKEND_ENABLED) return { ok: false, code: 'not_connected' };
     const r = await disconnectThreads({ base: BACKEND_API_BASE, installId });
@@ -200,6 +228,8 @@ export function useThreadsProxy(): UseThreadsProxyResult {
       setInteractionsScanned(0);
       setInteractionsError(null);
       setInteractionsLoaded(false);
+      setQuota(null);
+      setQuotaError(null);
     }
     return r;
   }, [installId]);
@@ -251,5 +281,9 @@ export function useThreadsProxy(): UseThreadsProxyResult {
     unseenCount: countUnseen(interactions, seenAt),
     loadInteractions,
     markInteractionsSeen,
+    quota,
+    quotaLoading,
+    quotaError,
+    loadQuota,
   };
 }

@@ -185,6 +185,27 @@ export function fetchThreadsInteractions(opts: {
   );
 }
 
+/** Threads 24h 發佈額度(PIPELINE-PLAN P5,2026-12-13;唯讀代讀、不寫 KV)。 */
+export interface ThreadsQuotaView {
+  usage: number;
+  total: number;
+  durationSec: number;
+  remaining: number;
+}
+
+export function fetchThreadsQuota(opts: {
+  base: string;
+  installId: string;
+  apiKey?: string;
+  fetcher?: Fetcher;
+}): Promise<BackendResult<ThreadsQuotaView>> {
+  return requestJson(
+    `${opts.base}/api/threads/quota?install=${encodeURIComponent(opts.installId)}`,
+    jsonInit('GET', undefined, opts.apiKey),
+    opts.fetcher ?? fetch,
+  );
+}
+
 /** FB 粉專狀態(2026-09-30):connected + pageName + mode(未連線時 pageName 為 null)。 */
 export function checkFacebookStatus(opts: {
   base: string;
@@ -379,10 +400,15 @@ export interface PoolItemView {
 export function getPostingRule(opts: {
   base: string;
   installId: string;
+  platform?: string;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ rule: PostingRuleView | null }>> {
+  const qs =
+    opts.platform && opts.platform !== 'threads'
+      ? `&platform=${encodeURIComponent(opts.platform)}`
+      : '';
   return requestJson(
-    `${opts.base}/api/rule?install=${encodeURIComponent(opts.installId)}`,
+    `${opts.base}/api/rule?install=${encodeURIComponent(opts.installId)}${qs}`,
     jsonInit('GET'),
     opts.fetcher ?? fetch,
   );
@@ -415,10 +441,15 @@ export function savePostingRule(opts: {
 export function listPool(opts: {
   base: string;
   installId: string;
+  platform?: string;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ items: PoolItemView[]; size: number; limit: number }>> {
+  const qs =
+    opts.platform && opts.platform !== 'threads'
+      ? `&platform=${encodeURIComponent(opts.platform)}`
+      : '';
   return requestJson(
-    `${opts.base}/api/pool?install=${encodeURIComponent(opts.installId)}`,
+    `${opts.base}/api/pool?install=${encodeURIComponent(opts.installId)}${qs}`,
     jsonInit('GET'),
     opts.fetcher ?? fetch,
   );
@@ -448,18 +479,21 @@ export function addPoolItems(opts: {
 export function removePoolItems(opts: {
   base: string;
   installId: string;
+  platform?: string;
   itemId?: string;
   all?: boolean;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ removed: number; size: number }>> {
+  const baseBody = opts.all
+    ? { installId: opts.installId, all: true }
+    : { installId: opts.installId, itemId: opts.itemId };
+  const payload =
+    opts.platform && opts.platform !== 'threads'
+      ? { ...baseBody, platform: opts.platform }
+      : baseBody;
   return requestJson(
     `${opts.base}/api/pool/remove`,
-    jsonInit(
-      'POST',
-      opts.all
-        ? { installId: opts.installId, all: true }
-        : { installId: opts.installId, itemId: opts.itemId },
-    ),
+    jsonInit('POST', payload),
     opts.fetcher ?? fetch,
   );
 }

@@ -37,15 +37,23 @@ export interface PostingRule {
   lastFiredAt?: number;
 }
 
-export function ruleKey(installId: string): string {
-  return `${RULE_PREFIX}${installId}`;
+/**
+ * 規則 KV 金鑰:
+ * - threads(預設)沿用既有 `rule:<installId>`,100% 向後相容已部署資料;
+ * - facebook / linkedin 採 `rule:<installId>:<platform>`,各平台獨立規則、互不覆寫。
+ */
+export function ruleKey(installId: string, platform?: string): string {
+  if (!platform || platform === 'threads') return `${RULE_PREFIX}${installId}`;
+  return `${RULE_PREFIX}${installId}:${platform}`;
 }
 
-/** 從 KV list 的完整金鑰拆回 installId。 */
+/** 從 KV list 的完整金鑰拆回 installId(相容 `rule:<id>` 與 `rule:<id>:<platform>`)。 */
 export function parseRuleKey(key: string): string | null {
   if (!key.startsWith(RULE_PREFIX)) return null;
-  const installId = key.slice(RULE_PREFIX.length);
-  return installId.length ? installId : null;
+  const rest = key.slice(RULE_PREFIX.length);
+  if (!rest.length) return null;
+  const colon = rest.indexOf(':');
+  return colon === -1 ? rest : rest.slice(0, colon) || null;
 }
 
 /** 'HH:mm' → 當日分鐘數;格式不符回 null(呼叫端視為不觸發,不猜測)。 */
@@ -116,11 +124,12 @@ export function localEpoch(date: string, minutes: number, tzOffsetMinutes: numbe
 
 /**
  * 該規則在這一天的佇列項目 id——**決定性**(同一天算出同一個 id)。
- * 冪等就靠它:materialize 前先讀這個鍵,存在即跳過。不依賴 `lastFiredDate` 寫回成功,
- * 也不會把已經 `done` 的項目覆寫回 `pending`(那正是重複發文的路徑)。
+ * - threads(預設)沿用 `rule-<YYYY-MM-DD>`(向後相容);
+ * - facebook / linkedin 採 `rule-<platform>-<YYYY-MM-DD>`,同日多平台各自獨立冪等。
  */
-export function ruleItemId(date: string): string {
-  return `rule-${date}`;
+export function ruleItemId(date: string, platform?: string): string {
+  if (!platform || platform === 'threads') return `rule-${date}`;
+  return `rule-${platform}-${date}`;
 }
 
 /**

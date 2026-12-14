@@ -6,6 +6,7 @@ import {
   disconnectFacebook,
   disconnectLinkedIn,
   disconnectThreads,
+  fetchThreadsQuota,
   getPostingRule,
   listPool,
   listThreadsQueue,
@@ -274,5 +275,27 @@ describe('無人值守規則與內容池(架構 2 / P4,2026-12-08)', () => {
     const all = capture({ removed: 3, size: 0 });
     await removePoolItems({ base: BASE, installId: INSTALL, all: true, fetcher: all.fetcher });
     expect(JSON.parse(all.seen.body)).toEqual({ installId: INSTALL, all: true });
+  });
+
+  it('多平台規則與池(P4b):facebook/linkedin 帶 platform 參數;threads 沿用既有省略形狀', async () => {
+    const rFb = capture({ rule: null });
+    await getPostingRule({ base: BASE, installId: INSTALL, platform: 'facebook', fetcher: rFb.fetcher });
+    expect(rFb.seen.url).toBe(`${BASE}/api/rule?install=${encodeURIComponent(INSTALL)}&platform=facebook`);
+
+    const pLi = capture({ items: [], size: 0, limit: 120 });
+    await listPool({ base: BASE, installId: INSTALL, platform: 'linkedin', fetcher: pLi.fetcher });
+    expect(pLi.seen.url).toBe(`${BASE}/api/pool?install=${encodeURIComponent(INSTALL)}&platform=linkedin`);
+
+    const rmFb = capture({ removed: 1, size: 0 });
+    await removePoolItems({ base: BASE, installId: INSTALL, platform: 'facebook', itemId: 'p9', fetcher: rmFb.fetcher });
+    expect(JSON.parse(rmFb.seen.body)).toEqual({ installId: INSTALL, itemId: 'p9', platform: 'facebook' });
+  });
+
+  it('GET /api/threads/quota(P5):回傳 usage/total/durationSec/remaining', async () => {
+    const q = { usage: 5, total: 250, durationSec: 86400, remaining: 245 };
+    const { seen, fetcher } = capture(q);
+    expect(await fetchThreadsQuota({ base: BASE, installId: INSTALL, fetcher })).toEqual({ ok: true, data: q });
+    expect(seen.url).toBe(`${BASE}/api/threads/quota?install=${encodeURIComponent(INSTALL)}`);
+    expect(seen.method).toBe('GET');
   });
 });

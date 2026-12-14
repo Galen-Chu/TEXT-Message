@@ -28,14 +28,23 @@ function rule(over: Partial<PostingRule> = {}): PostingRule {
 }
 
 describe('規則金鑰', () => {
-  it('組與拆對稱', () => {
+  it('組與拆對稱（Threads 與省略相容舊格式）', () => {
     expect(ruleKey('install-12345678')).toBe('rule:install-12345678');
+    expect(ruleKey('install-12345678', 'threads')).toBe('rule:install-12345678');
     expect(parseRuleKey('rule:install-12345678')).toBe('install-12345678');
+  });
+
+  it('非 Threads 平台各自獨立 key（P4b 多平台隔離）', () => {
+    expect(ruleKey('install-12345678', 'facebook')).toBe('rule:install-12345678:facebook');
+    expect(ruleKey('install-12345678', 'linkedin')).toBe('rule:install-12345678:linkedin');
+    expect(parseRuleKey('rule:install-12345678:facebook')).toBe('install-12345678');
+    expect(parseRuleKey('rule:install-12345678:linkedin')).toBe('install-12345678');
   });
 
   it('非規則前綴或空 id 回 null', () => {
     expect(parseRuleKey('queue:install-1:item-1')).toBeNull();
     expect(parseRuleKey('rule:')).toBeNull();
+    expect(parseRuleKey('rule::facebook')).toBeNull();
   });
 });
 
@@ -144,6 +153,9 @@ describe('ruleDueDate:這次 cron 該不該產出', () => {
 describe('佇列項目 id 與發佈時刻', () => {
   it('同一天算出同一個 id(決定性=冪等的基礎)', () => {
     expect(ruleItemId('2026-12-09')).toBe('rule-2026-12-09');
+    expect(ruleItemId('2026-12-09', 'threads')).toBe('rule-2026-12-09');
+    expect(ruleItemId('2026-12-09', 'facebook')).toBe('rule-facebook-2026-12-09');
+    expect(ruleItemId('2026-12-09', 'linkedin')).toBe('rule-linkedin-2026-12-09');
     expect(ruleItemId('2026-12-09')).toBe(ruleItemId('2026-12-09'));
     expect(ruleItemId('2026-12-10')).not.toBe(ruleItemId('2026-12-09'));
   });

@@ -88,6 +88,7 @@ import {
 } from './facebook/oauth';
 import { publishThreadsText, validateThreadsText } from './threads/publish';
 import { fetchThreadsInteractions, ThreadsScopeError } from './threads/interactions';
+import { fetchThreadsQuota } from './threads/quota';
 import {
   buildAuthorizeUrl,
   exchangeCode,
@@ -219,7 +220,7 @@ export async function materializeRules(env: Env, now: number): Promise<void> {
     try {
       const date = ruleDueDate(rule, now);
       if (!date) continue;
-      const itemId = ruleItemId(date);
+      const itemId = ruleItemId(date, rule.platform);
       const already = await loadQueueItem(env.QUEUE, rule.installId, itemId);
       if (already) {
         // 今天已產過(可能是上一輪寫回規則失敗):補記 lastFiredDate 讓之後能快速跳過
@@ -228,7 +229,7 @@ export async function materializeRules(env: Env, now: number): Promise<void> {
         }
         continue;
       }
-      const entries = await listPoolEntries(env.QUEUE, rule.installId);
+      const entries = await listPoolEntries(env.QUEUE, rule.installId, rule.platform);
       const next = entries[0]; // FIFO:先補的先發
       // 池乾了:刻意**不**標記 lastFiredDate——當天補了池,下一個整點仍會發出今天這篇
       if (!next) continue;
@@ -494,6 +495,26 @@ export default {
       }
     }
 
+    // Threads 24h 發佈額度唯讀查詢(PIPELINE-PLAN P5,2026-12-13):直接轉傳、不寫 KV、no-store。
+    if (url.pathname === '/api/threads/quota' && request.method === 'GET') {
+      const installId = readInstallId(request, url);
+      if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
+      const noStore = { ...cors, 'Cache-Control': 'no-store' };
+      try {
+        const token = await resolveThreadsToken(env, installId);
+        if (!token) return json({ error: 'not_connected' }, 404, noStore);
+        const quota = await fetchThreadsQuota({
+          userId: token.userId,
+          accessToken: token.accessToken,
+        });
+        return json(quota, 200, noStore);
+      } catch (err) {
+        if (err instanceof TokenExpiredError) return json({ error: 'token_expired' }, 401, noStore);
+        if (err instanceof ThreadsScopeError) return json({ error: 'scope_required' }, 403, noStore);
+        return json({ error: 'read_failed', detail: String(err).slice(0, 200) }, 502, noStore);
+      }
+    }
+
     if (url.pathname === '/api/facebook/status' && request.method === 'GET') {
       const installId = readInstallId(request, url);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
@@ -658,12 +679,13 @@ export default {
       return json({ ok: true }, 200, cors);
     }
 
-    // ---- 無人值守發文:規則 + 內容池(架構 2 / P4,2026-12-08)----
+    // ---- 無人值守發文:多平台規則 + 分平台內容池(架構 2 / P4 + P4b 多平台,2026-12-13)----
     // 池裡是瀏覽器生成好的貼文成品文字 → 落在既有資料邊界紅線內,紅線零修訂。
     if (url.pathname === '/api/rule' && request.method === 'GET') {
       const installId = readInstallId(request, url);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
-      return json({ rule: await loadRule(env.QUEUE, installId) }, 200, cors);
+      const platform = normalizePlatform(url.searchParams.get('platform'));
+      return json({ rule: await loadRule(env.QUEUE, installId, platform) }, 200, cors);
     }
 
     if (url.pathname === '/api/rule' && request.method === 'POST') {
@@ -681,9 +703,9 @@ export default {
       if (platform === 'facebook' && facebookSystemUserMode(env) && !isAllowedInSystemMode(request, env)) {
         return json({ error: 'forbidden_origin' }, 403, cors);
       }
-      const existing = await loadRule(env.QUEUE, installId);
+      const existing = await loadRule(env.QUEUE, installId, platform);
       // startDate=「啟用當日」:當天刻意不補發,從隔天起算(人審窗口,同架構 1 的「從明天起」)。
-      // 已啟用中只改時間/平台 → 保留原 startDate,不必再等一天。
+      // 已啟用中只改時間 → 保留原 startDate,不必再等一天。
       const startDate =
         existing && existing.enabled && enabled
           ? existing.startDate
@@ -705,7 +727,8 @@ export default {
     if (url.pathname === '/api/pool' && request.method === 'GET') {
       const installId = readInstallId(request, url);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
-      const entries = await listPoolEntries(env.QUEUE, installId);
+      const platform = normalizePlatform(url.searchParams.get('platform'));
+      const entries = await listPoolEntries(env.QUEUE, installId, platform);
       // FIFO:items[0] 就是下次規則到點要發的那篇(前端據此誠實預覽「明天要發什麼」)
       return json(
         { items: entries.map((e) => e.item), size: entries.length, limit: POOL_MAX_ITEMS },
@@ -723,7 +746,7 @@ export default {
       if (texts.length > POOL_MAX_ADD) return json({ error: 'too_many' }, 400, cors);
       const platform = normalizePlatform(body.platform);
       const source = typeof body.source === 'string' ? body.source.slice(0, 32) : undefined;
-      const existing = await listPoolEntries(env.QUEUE, installId);
+      const existing = await listPoolEntries(env.QUEUE, installId, platform);
       const room = POOL_MAX_ITEMS - existing.length;
       if (room <= 0) return json({ error: 'pool_full', size: existing.length }, 409, cors);
       const base = Date.now();
@@ -734,7 +757,7 @@ export default {
         if (!validTextFor(platform, text)) continue; // 單筆不合規跳過,不整批退(沿既制:半成品比全無好)
         // createdAt 逐筆遞增:金鑰字典序=生成順序,池的 FIFO 與瀏覽器生成的順序一致
         const item: PoolItem = { id: crypto.randomUUID(), text, createdAt: base + added, source };
-        await addPoolItem(env.QUEUE, installId, item);
+        await addPoolItem(env.QUEUE, installId, item, platform);
         added += 1;
       }
       return json({ added, size: existing.length + added, limit: POOL_MAX_ITEMS }, 201, cors);
@@ -744,10 +767,11 @@ export default {
       const body = await readJsonBody(request);
       const installId = readInstallId(request, url, body);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
+      const platform = normalizePlatform(body.platform);
       const all = body.all === true;
       const itemId = String(body.itemId ?? '');
       if (!all && !itemId) return json({ error: 'invalid_request' }, 400, cors);
-      const entries = await listPoolEntries(env.QUEUE, installId);
+      const entries = await listPoolEntries(env.QUEUE, installId, platform);
       let removed = 0;
       for (const e of entries) {
         if (!all && e.item.id !== itemId) continue;

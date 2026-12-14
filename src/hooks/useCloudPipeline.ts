@@ -70,7 +70,9 @@ export function currentTzOffsetMinutes(now = new Date()): number {
   return now.getTimezoneOffset();
 }
 
-export function useCloudPipeline(): UseCloudPipelineResult {
+export function useCloudPipeline(
+  platform: 'threads' | 'facebook' | 'linkedin' = 'threads',
+): UseCloudPipelineResult {
   const installId = useRef(getInstallId()).current;
   const [rule, setRule] = useState<PostingRuleView | null>(null);
   const [ruleLoaded, setRuleLoaded] = useState(false);
@@ -90,7 +92,7 @@ export function useCloudPipeline(): UseCloudPipelineResult {
     if (!BACKEND_ENABLED) return null;
     const id = ++ruleReqId.current;
     setRuleLoading(true);
-    const r = await getPostingRule({ base: BACKEND_API_BASE, installId });
+    const r = await getPostingRule({ base: BACKEND_API_BASE, installId, platform });
     // 連點兩次只認最後一次的結果(避免舊回應覆蓋新回應)
     if (id !== ruleReqId.current) return null;
     setRuleLoading(false);
@@ -102,13 +104,13 @@ export function useCloudPipeline(): UseCloudPipelineResult {
     }
     setLastError(r.code);
     return null;
-  }, [installId]);
+  }, [installId, platform]);
 
   const loadPool = useCallback(async () => {
     if (!BACKEND_ENABLED) return null;
     const id = ++poolReqId.current;
     setPoolLoading(true);
-    const r = await listPool({ base: BACKEND_API_BASE, installId });
+    const r = await listPool({ base: BACKEND_API_BASE, installId, platform });
     if (id !== poolReqId.current) return null;
     setPoolLoading(false);
     setPoolLoaded(true);
@@ -122,10 +124,9 @@ export function useCloudPipeline(): UseCloudPipelineResult {
     // 讀取失敗保留上一次成功的內容(清空會讓畫面在暫時性錯誤下閃爛掉)
     setLastError(r.code);
     return null;
-  }, [installId]);
+  }, [installId, platform]);
 
-  // 掛載時讀一次規則與池(沿 useThreadsProxy 的 refresh 慣例):兩次 KV 讀,
-  // 代價極小,換來管線卡一打開就是真實狀態而不是「還沒讀過」。未設後端不打任何請求。
+  // 掛載或切換平台時讀一次該平台的規則與池(沿 useThreadsProxy 的 refresh 慣例)。
   useEffect(() => {
     if (!BACKEND_ENABLED) return;
     void loadRule();
@@ -189,23 +190,23 @@ export function useCloudPipeline(): UseCloudPipelineResult {
   const removeFromPool = useCallback(
     (itemId: string) =>
       guarded(async () => {
-        const r = await removePoolItems({ base: BACKEND_API_BASE, installId, itemId });
+        const r = await removePoolItems({ base: BACKEND_API_BASE, installId, platform, itemId });
         if (!r.ok) setLastError(r.code);
         await loadPool();
         return r;
       }),
-    [guarded, installId, loadPool],
+    [guarded, installId, platform, loadPool],
   );
 
   const clearPool = useCallback(
     () =>
       guarded(async () => {
-        const r = await removePoolItems({ base: BACKEND_API_BASE, installId, all: true });
+        const r = await removePoolItems({ base: BACKEND_API_BASE, installId, platform, all: true });
         if (!r.ok) setLastError(r.code);
         await loadPool();
         return r;
       }),
-    [guarded, installId, loadPool],
+    [guarded, installId, platform, loadPool],
   );
 
   return {

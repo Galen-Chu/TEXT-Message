@@ -28,6 +28,15 @@ describe('池金鑰', () => {
   it('同一毫秒內多筆靠 id 區分,不互相覆寫', () => {
     expect(poolKey(INSTALL, 5, 'a')).not.toBe(poolKey(INSTALL, 5, 'b'));
   });
+
+  it('多平台分池:threads 沿用 pool:<id>:;facebook/linkedin 用獨立前綴不互相重疊', () => {
+    expect(poolPrefixFor(INSTALL, 'threads')).toBe(`pool:${INSTALL}:`);
+    expect(poolPrefixFor(INSTALL, 'facebook')).toBe(`pool-facebook:${INSTALL}:`);
+    expect(poolPrefixFor(INSTALL, 'linkedin')).toBe(`pool-linkedin:${INSTALL}:`);
+    const fbKey = poolKey(INSTALL, 10, 'x', 'facebook');
+    expect(fbKey.startsWith(poolPrefixFor(INSTALL, 'threads'))).toBe(false);
+    expect(fbKey.startsWith(poolPrefixFor(INSTALL, 'facebook'))).toBe(true);
+  });
 });
 
 describe('parsePoolItem 防禦式解析', () => {

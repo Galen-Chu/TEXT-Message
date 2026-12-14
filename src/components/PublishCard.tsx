@@ -255,6 +255,45 @@ export default function PublishCard({ store }: { store: AppStore }) {
             >
               {store.threadsProxy.busy ? BACKEND_COPY.schedulingLabel : BACKEND_COPY.schedulePublish}
             </button>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                marginTop: 10,
+              }}
+            >
+              <span
+                className="t-meta t-num"
+                style={{
+                  color:
+                    store.threadsProxy.quotaError
+                      ? 'var(--error)'
+                      : store.threadsProxy.quota && store.threadsProxy.quota.remaining <= 5
+                        ? 'var(--accent)'
+                        : 'var(--text-faint)',
+                }}
+              >
+                {store.threadsProxy.quota
+                  ? BACKEND_COPY.quotaSummary(
+                      store.threadsProxy.quota.usage,
+                      store.threadsProxy.quota.total,
+                      store.threadsProxy.quota.remaining,
+                    )
+                  : store.threadsProxy.quotaError
+                    ? BACKEND_COPY.quotaError
+                    : ''}
+              </span>
+              <button
+                onClick={() => void store.threadsProxy.loadQuota()}
+                disabled={store.threadsProxy.quotaLoading}
+                className="t-meta"
+                style={{ fontWeight: 'var(--weight-semibold)', color: 'var(--brand)' }}
+              >
+                {store.threadsProxy.quotaLoading ? BACKEND_COPY.quotaChecking : BACKEND_COPY.quotaCheck}
+              </button>
+            </div>
           </div>
         )}
         {store.threadsProxy.status === 'error' && (

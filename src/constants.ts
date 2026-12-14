@@ -255,6 +255,8 @@ export const PIPELINE_COPY = {
   poolAddFailedToast: '補池失敗(池寫入未成功),稍後再試',
   fillPoolNow: '補糧進池',
   fillingPool: '補池中…',
+  platformLabel: '發佈平台',
+  notConnectedFor: (label: string) => `尚未連接 ${label},請先到「自媒體 → 平台帳號」或編發器完成授權`,
   // 誠實標示(四條都是真限制,不是暫時狀況)
   cloudHonesty1:
     '「無人值守」指的是發佈不必開站;生成仍然只在瀏覽器(Gemini 金鑰不離開瀏覽器的紅線)——池見底還是得開站補糧',
@@ -582,6 +584,11 @@ export const BACKEND_COPY = {
   connectedQueryParam: 'threads',
   connectedBackToast: 'Threads 連接成功 ✨',
   connectErrorToast: 'Threads 授權未完成,可重新再試',
+  quotaCheck: '查詢 24h 額度',
+  quotaChecking: '查詢額度中…',
+  quotaSummary: (usage: number, total: number, remaining: number) =>
+    `24h 發文額度:已用 ${usage} / ${total}(剩餘 ${remaining})`,
+  quotaError: '無法讀取 24h 額度,稍後再試',
 };
 
 /** 後端輔助錯誤文案(依 services/backend/client.ts 的 code 對應)。 */

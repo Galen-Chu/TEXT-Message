@@ -608,6 +608,39 @@ export default function Schedule({ store }: { store: AppStore }) {
             </div>
           )}
 
+          {/* 多平台選擇(P4b,2026-12-13):Threads / Facebook / LinkedIn 各自獨立規則與內容池 */}
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
+            <label className="t-meta" style={{ fontWeight: 'var(--weight-bold)', color: 'var(--text-weak)' }}>
+              {PIPELINE_COPY.platformLabel}
+            </label>
+            {(
+              [
+                ['threads', 'Threads'],
+                ['fb', 'Facebook'],
+                ['linkedin', 'LinkedIn'],
+              ] as const
+            ).map(([value, label]) => {
+              const active = store.autoPipeline.platform === value;
+              return (
+                <button
+                  key={value}
+                  onClick={() => store.updateAutoPipeline({ platform: value })}
+                  className="t-sub"
+                  style={{
+                    padding: '5px 11px',
+                    borderRadius: 8,
+                    fontWeight: 'var(--weight-bold)',
+                    background: active ? 'var(--pill-brand-bg)' : 'var(--card)',
+                    color: active ? 'var(--brand)' : 'var(--text-faint)',
+                    border: `1px solid ${active ? 'var(--brand)' : 'var(--pill-brand-bg-2)'}`,
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
           {/* 無人值守:雲端規則 + 內容池(只在 cloud-rule 模式出現) */}
           {cloudMode && (
             <div
@@ -644,7 +677,7 @@ export default function Schedule({ store }: { store: AppStore }) {
                 <button
                   className="btn btn-outline"
                   style={{ borderRadius: 9 }}
-                  disabled={cloud.busy || store.threadsProxy.status !== 'connected'}
+                  disabled={cloud.busy || !store.pipelinePlatformConnected}
                   onClick={() => void store.saveCloudRule(!cloud.rule?.enabled)}
                 >
                   {cloud.busy
@@ -772,16 +805,22 @@ export default function Schedule({ store }: { store: AppStore }) {
               {cloudMode ? PIPELINE_COPY.lowWaterPool : PIPELINE_COPY.lowWater}
             </div>
           )}
-          {store.autoPipeline.enabled && store.threadsProxy.status !== 'connected' && (
+          {store.autoPipeline.enabled && !store.pipelinePlatformConnected && (
             <div className="t-meta" style={{ color: 'var(--error)', marginBottom: 8 }}>
-              {PIPELINE_COPY.notConnected}
+              {PIPELINE_COPY.notConnectedFor(
+                store.autoPipeline.platform === 'fb'
+                  ? 'Facebook'
+                  : store.autoPipeline.platform === 'linkedin'
+                    ? 'LinkedIn'
+                    : 'Threads',
+              )}
             </div>
           )}
 
           <button
             className="btn btn-outline"
             style={{ borderRadius: 9 }}
-            disabled={!store.autoPipeline.enabled || store.threadsProxy.status !== 'connected'}
+            disabled={!store.autoPipeline.enabled || !store.pipelinePlatformConnected}
             onClick={() => void (cloudMode ? store.fillPool() : store.topUpPipeline())}
           >
             {cloudMode ? PIPELINE_COPY.fillPoolNow : PIPELINE_COPY.fillNow}

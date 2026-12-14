@@ -194,4 +194,23 @@ describe('materializeRules', () => {
     expect(pool).toHaveLength(1);
     expect(JSON.parse(store[pool[0]]).text).toBe('下一篇正常');
   });
+
+  it('多平台同時無人值守:同安裝的 Threads/Facebook/LinkedIn 規則與池各自獨立、互不覆寫', async () => {
+    const { kv } = kvWithLog();
+    await saveRule(kv, rule({ platform: 'threads', time: '09:00' }));
+    await saveRule(kv, rule({ platform: 'facebook', time: '09:00' }));
+    await saveRule(kv, rule({ platform: 'linkedin', time: '09:00' }));
+    await addPoolItem(kv, INSTALL, { id: 't1', text: 'Threads 貼文', createdAt: 1 }, 'threads');
+    await addPoolItem(kv, INSTALL, { id: 'f1', text: 'FB 長文'.repeat(100), createdAt: 1 }, 'facebook');
+    await addPoolItem(kv, INSTALL, { id: 'l1', text: 'LinkedIn 分享', createdAt: 1 }, 'linkedin');
+
+    await materializeRules(envOf(kv), NOW);
+
+    const th = await loadQueueItem(kv, INSTALL, `rule-${TODAY}`);
+    const fb = await loadQueueItem(kv, INSTALL, `rule-facebook-${TODAY}`);
+    const li = await loadQueueItem(kv, INSTALL, `rule-linkedin-${TODAY}`);
+    expect(th).toMatchObject({ platform: 'threads', text: 'Threads 貼文', status: 'pending' });
+    expect(fb).toMatchObject({ platform: 'facebook', status: 'pending' });
+    expect(li).toMatchObject({ platform: 'linkedin', text: 'LinkedIn 分享', status: 'pending' });
+  });
 });

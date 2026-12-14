@@ -7,6 +7,7 @@ import {
   checkThreadsStatus,
   disconnectThreads,
   fetchThreadsInteractions,
+  fetchThreadsQuota,
   listThreadsQueue,
   publishThreadsNow,
   scheduleThreadsPost,
@@ -29,6 +30,7 @@ vi.mock('../services/backend/client', () => ({
   listThreadsQueue: vi.fn(),
   cancelThreadsQueueItem: vi.fn(),
   fetchThreadsInteractions: vi.fn(),
+  fetchThreadsQuota: vi.fn(),
 }));
 
 beforeEach(() => {
@@ -307,5 +309,28 @@ describe('useThreadsProxy 互動唯讀代讀', () => {
     expect(result.current.status).toBe('disconnected');
     expect(result.current.interactions).toEqual([]);
     expect(result.current.interactionsLoaded).toBe(false);
+  });
+
+  it('loadQuota(P5):按下查詢後填入 24h 額度,失敗記 quotaError', async () => {
+    vi.mocked(checkThreadsStatus).mockResolvedValue({ ok: true, data: { connected: true } });
+    vi.mocked(fetchThreadsQuota).mockResolvedValue({
+      ok: true,
+      data: { usage: 7, total: 250, durationSec: 86400, remaining: 243 },
+    });
+    const { result } = renderHook(() => useThreadsProxy());
+    await act(async () => {});
+    expect(result.current.quota).toBeNull();
+
+    await act(async () => {
+      await result.current.loadQuota();
+    });
+    expect(result.current.quota).toEqual({ usage: 7, total: 250, durationSec: 86400, remaining: 243 });
+    expect(result.current.quotaError).toBeNull();
+
+    vi.mocked(fetchThreadsQuota).mockResolvedValue({ ok: false, code: 'read_failed' });
+    await act(async () => {
+      await result.current.loadQuota();
+    });
+    expect(result.current.quotaError).toBe('read_failed');
   });
 });

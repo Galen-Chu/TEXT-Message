@@ -34,12 +34,18 @@ export interface PoolItem {
   source?: string;
 }
 
-export function poolPrefixFor(installId: string): string {
-  return `${POOL_PREFIX}${installId}:`;
+/**
+ * 池前綴:
+ * - threads(預設)沿用既有 `pool:<installId>:`,100% 向後相容;
+ * - facebook / linkedin 採 `pool-<platform>:<installId>:`,避免前綴重疊、各平台獨立 FIFO。
+ */
+export function poolPrefixFor(installId: string, platform?: string): string {
+  if (!platform || platform === 'threads') return `${POOL_PREFIX}${installId}:`;
+  return `pool-${platform}:${installId}:`;
 }
 
-export function poolKey(installId: string, createdAt: number, id: string): string {
-  return `${poolPrefixFor(installId)}${String(createdAt).padStart(CREATED_AT_WIDTH, '0')}:${id}`;
+export function poolKey(installId: string, createdAt: number, id: string, platform?: string): string {
+  return `${poolPrefixFor(installId, platform)}${String(createdAt).padStart(CREATED_AT_WIDTH, '0')}:${id}`;
 }
 
 export function parsePoolItem(raw: string | null): PoolItem | null {

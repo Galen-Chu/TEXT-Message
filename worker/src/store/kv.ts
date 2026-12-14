@@ -200,13 +200,13 @@ export async function listQueueItems(kv: KvLike, prefix: string): Promise<QueueI
 // 兩者都**不設 TTL**:規則是設定、池是使用者看得到的待發內容(靜默刪掉使用者以為還在的
 // 貼文比多留幾個鍵糟糕得多)。池的成長由每個安裝 POOL_MAX_ITEMS 上限封住。
 
-/** 寫入/覆寫某安裝的發文規則。 */
+/** 寫入/覆寫某安裝指定平台的發文規則(threads 沿用 rule:<id>;其餘為 rule:<id>:<platform>)。 */
 export async function saveRule(kv: KvLike, rule: PostingRule): Promise<void> {
-  await kv.put(ruleKey(rule.installId), JSON.stringify(rule));
+  await kv.put(ruleKey(rule.installId, rule.platform), JSON.stringify(rule));
 }
 
-export async function loadRule(kv: KvLike, installId: string): Promise<PostingRule | null> {
-  return parseRule(await kv.get(ruleKey(installId)));
+export async function loadRule(kv: KvLike, installId: string, platform?: string): Promise<PostingRule | null> {
+  return parseRule(await kv.get(ruleKey(installId, platform)));
 }
 
 /** 列出所有安裝的規則(cron 用;形狀壞的單筆略過不連坐)。 */
@@ -230,16 +230,25 @@ export interface PoolEntry {
   item: PoolItem;
 }
 
-export async function addPoolItem(kv: KvLike, installId: string, item: PoolItem): Promise<void> {
-  await kv.put(poolKey(installId, item.createdAt, item.id), JSON.stringify(item));
+export async function addPoolItem(
+  kv: KvLike,
+  installId: string,
+  item: PoolItem,
+  platform?: string,
+): Promise<void> {
+  await kv.put(poolKey(installId, item.createdAt, item.id, platform), JSON.stringify(item));
 }
 
-/** 列出某安裝的池,**FIFO 順序**(KV list 按金鑰字典序,金鑰內 createdAt 已補零)。 */
-export async function listPoolEntries(kv: KvLike, installId: string): Promise<PoolEntry[]> {
+/** 列出某安裝指定平台的池,**FIFO 順序**(KV list 按金鑰字典序,金鑰內 createdAt 已補零)。 */
+export async function listPoolEntries(
+  kv: KvLike,
+  installId: string,
+  platform?: string,
+): Promise<PoolEntry[]> {
   const entries: PoolEntry[] = [];
   let cursor: string | undefined;
   do {
-    const page = await kv.list({ prefix: poolPrefixFor(installId), cursor });
+    const page = await kv.list({ prefix: poolPrefixFor(installId, platform), cursor });
     for (const { name } of page.keys) {
       const item = parsePoolItem(await kv.get(name));
       if (item) entries.push({ key: name, item });

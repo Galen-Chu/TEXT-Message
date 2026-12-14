@@ -233,4 +233,55 @@ describe('Worker API 存取加固與撤銷端點(2026-12-13)', () => {
     expect(resp.status).toBe(200);
     expect(await resp.json()).toEqual({ connected: true });
   });
+
+  it('多平台規則與內容池 API(P4b):Threads 與 Facebook/LinkedIn 各自獨立、不互蓋', async () => {
+    const env = makeEnv();
+    const id = 'ins-multi001';
+    const post = (path: string, body: Record<string, unknown>) =>
+      worker.fetch(
+        new Request(`https://worker.test${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+        env,
+      );
+
+    expect(
+      (await post('/api/rule', { installId: id, enabled: true, platform: 'threads', time: '09:00', tzOffsetMinutes: -480 }))
+        .status,
+    ).toBe(200);
+    expect(
+      (await post('/api/rule', { installId: id, enabled: true, platform: 'facebook', time: '12:00', tzOffsetMinutes: -480 }))
+        .status,
+    ).toBe(200);
+
+    const rTh = await (await worker.fetch(new Request(`https://worker.test/api/rule?install=${id}`), env)).json() as {
+      rule: { platform: string; time: string } | null;
+    };
+    const rFb = await (
+      await worker.fetch(new Request(`https://worker.test/api/rule?install=${id}&platform=facebook`), env)
+    ).json() as { rule: { platform: string; time: string } | null };
+    expect(rTh.rule).toMatchObject({ platform: 'threads', time: '09:00' });
+    expect(rFb.rule).toMatchObject({ platform: 'facebook', time: '12:00' });
+
+    await post('/api/pool/add', { installId: id, platform: 'threads', texts: ['TH 一'] });
+    await post('/api/pool/add', { installId: id, platform: 'facebook', texts: ['FB 一', 'FB 二'] });
+
+    const pTh = await (await worker.fetch(new Request(`https://worker.test/api/pool?install=${id}`), env)).json() as {
+      size: number;
+    };
+    const pFb = await (
+      await worker.fetch(new Request(`https://worker.test/api/pool?install=${id}&platform=facebook`), env)
+    ).json() as { size: number };
+    expect(pTh.size).toBe(1);
+    expect(pFb.size).toBe(2);
+
+    // 清空 Facebook 池不影響 Threads 池
+    await post('/api/pool/remove', { installId: id, platform: 'facebook', all: true });
+    const pThAfter = await (await worker.fetch(new Request(`https://worker.test/api/pool?install=${id}`), env)).json() as {
+      size: number;
+    };
+    expect(pThAfter.size).toBe(1);
+  });
 });
