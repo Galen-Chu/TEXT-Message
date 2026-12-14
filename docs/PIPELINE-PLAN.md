@@ -222,8 +222,8 @@ autoPipeline: {
 | P1 | **管線骨架**(架構 1):`autoPipeline` 資料與 schema v2、`buildDailyPlan`/`needsTopUp`、冪等比對、補糧動作、低水位提醒、排程頁「自動管線已排到 X/X」、Dashboard「明天要發什麼」、預設關閉。來源先接**文庫範本輪替**(不依賴 Drive/AI,好測好驗) | 否 |
 | P2 | **日誌來源**(D2 主體):`parseJournal`/`pickJournalEntries`、日誌 Doc 選擇、Gemini 批次生成(沿用 `getDriveStyleSampleTexts` 風格參照)、日期工具按鈕、§3.4 的三項誠實標示 | 否 |
 | P3 ✅ | 風險 8、9 收尾:done 項目 TTL + 回填 `publishedHistory`(2026-12-07 完成,見下方實作記錄) | 是(TTL) |
-| P4 ✅ | 架構 2:worker rule+pool 無人值守(2026-12-09 完成,見下方實作記錄);FB/LinkedIn 共用 | 是 |
-| P5(選) | 發佈前 `threads_publishing_limit` 預檢與用量顯示 | 是 |
+| P4 ✅ | 架構 2:worker rule+pool 無人值守(2026-12-09 完成,2026-12-13 P4b 擴充 Threads/FB/LinkedIn 各自獨立規則與內容池,見下方實作記錄) | 是 |
+| P5 ✅ | 發佈前 `threads_publishing_limit` 預檢與用量顯示(2026-12-13 完成:`GET /api/threads/quota` + 編發器 Threads 卡按下查詢,見 `BACKEND.md` §12.3) | 是 |
 
 P1/P2 刻意分開:P1 跑得起來才有東西可以驗冪等與時區,P2 再換上真實素材;若 P2 的 Drive/AI 路徑出問題,P1 的範本輪替仍是可用的 fallback(`source` 欄位保留兩種值就是為此)。
 

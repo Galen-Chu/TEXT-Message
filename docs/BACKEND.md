@@ -106,6 +106,7 @@ cd worker && npx wrangler dev      # http://localhost:8787
 | GET | `/api/threads/status?install=<id>` | 是否已連線(僅回 true/false,不揭露 token) |
 | GET | `/api/facebook/status?install=<id>` | 是否已連線 + 粉專名稱(不揭露 token) |
 | GET | `/api/threads/interactions?install=<id>` | 互動唯讀代讀(2026-10-14):掃最近 5 篇自己的貼文取收到的留言 → `{items, scanned}`;**不寫 KV**、`Cache-Control: no-store`;權限不足回 **403** `scope_required`(見 §10) |
+| GET | `/api/threads/quota?install=<id>` | Threads 24 小時發佈額度唯讀查詢(P5,2026-12-13):呼叫官方 `GET /{user-id}/threads_publishing_limit?fields=quota_usage,config` → `{quotaUsage, quotaTotal, quotaDuration, remaining}`;**不寫 KV**、`Cache-Control: no-store` |
 | GET | `/api/facebook/diag?install=<id>` | 系統工作人員模式限定:token 權限清單+粉專任務(維運排查用,見 §7.3) |
 | POST | `/api/threads/publish` | 立即代發 `{installId, text}`(含到期前自動續約;已過期無法續約回 401 `token_expired`) |
 | POST | `/api/threads/disconnect` | 撤銷並清除 KV 內的加密 Threads token `{installId}`(2026-12-13) |
@@ -119,12 +120,12 @@ cd worker && npx wrangler dev      # http://localhost:8787
 | POST | `/api/library/save` | 文庫雲端備份:存瀏覽器加密之密文 `{codeId, data, iv, savedAt}`(方案 A,見 §9;worker 不解析內容) |
 | POST | `/api/library/load` | 取回密文 blob `{codeId}` → `{v, data, iv, savedAt}` |
 | POST | `/api/queue/cancel` | 取消未發佈項目 `{installId, itemId}` |
-| GET | `/api/rule?install=<id>` | 無人值守週期規則(架構 2 / P4,2026-12-09)→ `{rule}`(未設定=`null`,見 §11) |
-| POST | `/api/rule` | 設定規則 `{installId, enabled, platform?, time, tzOffsetMinutes}`;`time` 非 `HH:MM` 回 400 `invalid_time`、時區偏移超出 ±14 小時回 400 `invalid_timezone` |
-| GET | `/api/pool?install=<id>` | 內容池 → `{items, size, limit}`;**FIFO**:`items[0]` 就是下次到點要發的那篇 |
+| GET | `/api/rule?install=<id>&platform=<p>` | 無人值守週期規則(架構 2 / P4 + P4b 多平台分帳)→ `{rule}`(未設定=`null`;`platform` 預設 `threads`,見 §11) |
+| POST | `/api/rule` | 設定規則 `{installId, enabled, platform?, time, tzOffsetMinutes}`;各平台(`threads`/`facebook`/`linkedin`)各自獨立保存規則;`time` 非 `HH:MM` 回 400 `invalid_time`、時區偏移超出 ±14 小時回 400 `invalid_timezone` |
+| GET | `/api/pool?install=<id>&platform=<p>` | 內容池 → `{items, size, limit}`;**FIFO**:`items[0]` 就是下次到點要發的那篇(各平台獨立池,`platform` 預設 `threads`) |
 | POST | `/api/pool/add` | 補池 `{installId, texts[], platform?, source?}` → `{added, size, limit}`;池滿回 409 `pool_full`、單次超過 30 筆回 400 `too_many`;單筆超出平台字數上限會被跳過(故 `added` 可能小於 `texts.length`) |
-| POST | `/api/pool/remove` | 刪一筆或清空 `{installId, itemId}` / `{installId, all:true}` → `{removed, size}` |
-| cron | 每小時整點(`0 */1 * * *`,2026-09-08 維護者調整) | ⓪**UTC 00:00 每日主動巡檢續約**即將到期的 Threads/LinkedIn token(每日僅增 2 次 KV list)①**物化無人值守規則**(2026-12-09):到點的規則從池取第一筆寫成當天 `pending` 佇列項目(跨平台字數超限直接標 `failed` 並移出池)②發佈到期項目(整點批次);暫時性失敗指數退避(60s→2m→4m,上限 3 次)、永久性失敗(未連線/token 過期/OAuth 190/字數超限)立即轉 `failed` 並觸發選配 `ALERT_WEBHOOK_URL` 告警③清掃過期終局項目(30 天 TTL 上線前的舊鍵)。**勿改回每分鐘**:KV 免費方案 list 上限 1,000 次/日,每分鐘掃描(1,440/日)會超額,隔夜排程將失敗;若需分鐘級精度改「佇列旗標鍵」設計 |
+| POST | `/api/pool/remove` | 刪一筆或清空 `{installId, itemId, platform?}` / `{installId, all:true, platform?}` → `{removed, size}` |
+| cron | 每小時整點(`0 */1 * * *`,2026-09-08 維護者調整) | ⓪**UTC 00:00 每日主動巡檢續約**即將到期的 Threads/LinkedIn token(每日僅增 2 次 KV list)①**物化無人值守規則**(2026-12-09 + P4b 多平台):到點的規則從對應平台池取第一筆寫成當天 `pending` 佇列項目(跨平台字數超限直接標 `failed` 並移出池)②發佈到期項目(整點批次);暫時性失敗指數退避(60s→2m→4m,上限 3 次)、永久性失敗(未連線/token 過期/OAuth 190/字數超限)立即轉 `failed` 並觸發選配 `ALERT_WEBHOOK_URL` 告警③清掃過期終局項目(30 天 TTL 上線前的舊鍵)。**勿改回每分鐘**:KV 免費方案 list 上限 1,000 次/日,每分鐘掃描(1,440/日)會超額,隔夜排程將失敗;若需分鐘級精度改「佇列旗標鍵」設計 |
 
 ## 與前端對接(2026-09-03 前端串接已完成)
 
@@ -400,21 +401,24 @@ cron(每小時整點)
 
 ### 11.5 KV 用量與保留期
 
-- `rule:<installId>` 一個安裝一筆;`pool:<installId>:…` 上限 **120** 筆(約三個月量,防誤按連補)。
+- **多平台分帳(P4b,2026-12-13,完全向後相容)**:
+  - `threads`(預設):沿用既有 `rule:<installId>`、`pool:<installId>:<ts>:<id>` 與 `rule-<YYYY-MM-DD>`(零遷移);
+  - `facebook` / `linkedin`:獨立儲存於 `rule:<installId>:<platform>`、`pool-<platform>:<installId>:<ts>:<id>` 與 `rule-<platform>-<YYYY-MM-DD>`(前綴 `pool-facebook:`/`pool-linkedin:` 與 `pool:` 零重疊),同一安裝可同時啟用多平台無人值守而不互蓋。
+- 每個平台內容池上限各自為 **120** 筆(約三個月量,防誤按連補)。
 - **兩者刻意都不設 TTL**:規則是長期設定,池裡是還沒發的成品(TTL 會把還沒輪到的貼文清掉)。池只由使用者刪除或 cron 取用而減少。
-- cron 的 list 次數不變(規則一次、池按安裝各一次,仍遠低於每日 1,000 次上限,見 §5)。
+- cron 的 list 次數仍遠低於每日 1,000 次上限(見 §5)。
 
 ### 11.6 啟用檢查表(維護者)
 
 1. `cd worker && npx wrangler deploy`(**無新增 secrets、無新 KV namespace**;本批有改 `worker/`,部署後在 `docs/DEPLOYS.md` 加一列);
-2. 前端排程頁 →「⚙️ 自動發文管線」卡 → 交付方式切「無人值守(worker 自動發)」;
-3. 先按「補糧進池」把池填起來(需 Gemini 金鑰 + 已連線 Threads),確認池列表出現項目;
+2. 前端排程頁 →「⚙️ 自動發文管線」卡 → 選擇發佈平台(`Threads` / `Facebook` / `LinkedIn`)並將交付方式切「無人值守(worker 自動發)」;
+3. 先按「補糧進池」把該平台池填起來(需 Gemini 金鑰 + 該平台已連線),確認池列表出現項目;
 4. 按「啟用無人值守」設定規則 → 規則摘要應顯示每日時間與「從隔天起算」;
-5. 驗收:隔天該時間過後的整點,排程頁「雲端佇列」應出現一筆 id 為 `rule-<日期>` 的項目並轉為 `done`,同時池少一筆。
+5. 驗收:隔天該時間過後的整點,排程頁「雲端佇列」應出現一筆 id 為 `rule-<日期>`(或 `rule-<platform>-<日期>`)的項目並轉為 `done`,同時池少一筆。
 
-## 12. 安全與自動發文穩態加固(2026-12-13)
+## 12. 安全與自動發文穩態加固、多平台分帳與 Threads 額度預檢(2026-12-13)
 
-本批針對個人品牌正式長期營運前的「存取控制、Token 續命、錯誤可觀測性與無人值守穩態」進行系統級加固,皆為**向後相容**(未設新選配 secret 時既有部署零中斷)。
+本批針對個人品牌正式長期營運前的「存取控制、Token 續命、錯誤可觀測性、無人值守多平台分帳與發佈額度可見性」進行系統級加固,皆為**向後相容**(未設新選配 secret 時既有部署零中斷)。
 
 ### 12.1 存取保護與主動撤銷
 
@@ -427,11 +431,11 @@ cron(每小時整點)
 
 ### 12.2 統一 Token 續約與每日主動巡檢
 
-- `worker/src/tokens.ts` 抽出 `resolveThreadsToken` 與 `resolveLinkedInToken`,讓**立即發佈**、**Threads 唯讀互動**與 **cron 排程**全部共用到期前 7 天自動續約邏輯,並補齊 `refreshLinkedInToken` 必帶的 `client_id` / `client_secret` 參數。
+- `worker/src/tokens.ts` 抽出 `resolveThreadsToken` 與 `resolveLinkedInToken`,讓**立即發佈**、**Threads 唯讀互動/額度查詢**與 **cron 排程**全部共用到期前 7 天自動續約邏輯,並補齊 `refreshLinkedInToken` 必帶的 `client_id` / `client_secret` 參數。
 - **韌性降級**:刷新暫時失敗時,若原 token 尚未過期(`expiresAt > now`)先沿用不中斷發佈;已明確過期且無法續約則拋 `TokenExpiredError`,即時端點回 `401 token_expired`(前端直接引導重新連接),cron 則標記為永久性失敗。
 - **每日主動巡檢**:`scheduled()` 於 **UTC 00:00**(台北 08:00)執行一次 `refreshExpiringTokens`,主動續約所有即將到期的 Threads / LinkedIn token(每日僅增 2 次 KV list,遠低於 1,000 次/日免費上限),防止無排程閒置滿 60 天時靜默過期。
 
-### 12.3 永久性錯誤分類、前端透傳與選配失敗告警
+### 12.3 永久性錯誤分類、前端透傳、選配失敗告警與 Threads 24h 額度查詢(P5)
 
 - **永久性失敗立即終結(`worker/src/queue/due.ts`)**:`isPermanentPublishError` 辨識 `not_connected`、`token_expired`、OAuth code 190 / HTTP 401(`REVOKED_ACCESS_TOKEN` / `EXPIRED_ACCESS_TOKEN`)與字數超限,立即轉 `failed` 而不白等 3 小時重試;暫時性 5xx / 網路錯維持原本指數退避。
 - **跨平台內容池防呆**:`materializeRules` 從池取文後會先驗證目標平台字數上限(避免補池後切回字數較嚴的平台如 Threads);超限項目先刪池並直接寫成 `failed`(佇列可見、不卡死後續池項目)。
@@ -439,10 +443,17 @@ cron(每小時整點)
 - **選配失敗告警 Webhook(`worker/src/alerts/webhook.ts`)**:
   - 以 `npx wrangler secret put ALERT_WEBHOOK_URL` 設定 `https://` 網址(相容 Discord `content` 與 Slack/通用 `text`)。
   - 只在佇列項目進入終局 `failed` 時送出(不因暫時性重試狂噴),且**僅含非敏感維運中繼資料**(平台、`itemId`、嘗試次數、截斷後錯誤摘要、UTC 時間戳),**絕不送貼文全文、installId 原文或 token**。
+- **Threads 24h 發佈額度唯讀查詢(P5,`worker/src/threads/quota.ts`)**:
+  - 端點 `GET /api/threads/quota?install=<id>`(read-through、不寫 KV、`Cache-Control: no-store`),呼叫官方 `GET https://graph.threads.net/v1.0/{user-id}/threads_publishing_limit?fields=quota_usage,config`(沿用既有 `threads_basic` + `threads_content_publish`,**不需重新授權**)。
+  - 回傳 `{ quotaUsage, quotaTotal, quotaDuration, remaining }`(從回應 `config.quota_total` 動態讀取,缺省退 250 / 86400)。前端編發器 Threads 發佈卡提供「按下才查」按鈕,不自動輪詢燒額度。
 
 ### 12.4 啟用與驗收檢查表(維護者)
 
 1. `cd worker && npx wrangler deploy`(本批與 §11 P4 合併計入 `docs/DEPLOYS.md` 第 10 列;**無新增必備 secrets**)。
-2. 探針驗證:`curl -s -X POST https://<worker-domain>/api/threads/disconnect -H "Content-Type: application/json" -d '{}'` 應回 `400 {"error":"invalid_install_id"}`(部署前為 `404 not_found`)。
+2. 探針驗證:
+   - `curl -s -X POST https://<worker-domain>/api/threads/disconnect -H "Content-Type: application/json" -d '{}'` → 應回 `400 {"error":"invalid_install_id"}`(部署前 `404 not_found`)。
+   - `curl -s https://<worker-domain>/api/threads/quota` → 應回 `400 {"error":"invalid_install_id"}`(部署前 `404 not_found`)。
 3. 前端自媒體頁 →「🔗 平台帳號」→ 已連線的 OAuth 平台應出現「中斷連線」鈕,點擊後切為未連線並顯示 toast。
-4. (選配)若需背景排程失敗通知:`cd worker && npx wrangler secret put ALERT_WEBHOOK_URL` 貼上 Discord/Slack Webhook URL(僅接受 `https://`)。
+4. 前端編發器 → Threads 分頁(已連線)→ 按「查詢 24 小時額度」應顯示 `已用 X / 250 篇(剩餘 Y 篇)`。
+5. 前端排程頁 →「⚙️ 自動發文管線」→ 切換發佈平台(`Threads`/`Facebook`/`LinkedIn`),應各自獨立顯示該平台規則與內容池。
+6. (選配)若需背景排程失敗通知:`cd worker && npx wrangler secret put ALERT_WEBHOOK_URL` 貼上 Discord/Slack Webhook URL(僅接受 `https://`)。

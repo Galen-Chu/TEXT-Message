@@ -59,9 +59,9 @@ npm run test:e2e   # Playwright E2E(serve dist;跑之前先 npm run build)
 
 > 📎 完整開發時間軸(2026-09-07 ~ 2026-12-13)在 `docs/HISTORY.md`;**新條目 append 到該檔,本節只留現況與下一步**。各計畫檔狀態見 `docs/README.md`。
 
-- **現況**:606 測(+24)/對比度 32 項/字體稽核/建置/E2E 14 全綠;最新一批=Worker 安全與自動發文穩態加固(2026-12-13:選配 `WORKER_API_KEY` Bearer 保護、FB 系統模式強制 `Origin` 防護、`/api/{threads,facebook,linkedin}/disconnect` 撤銷端點與自媒體頁「中斷連線」鈕、統一立即發佈/互動/cron 的 Token 自動續約+每日 UTC 00:00 主動巡檢、LinkedIn 刷新補齊 `client_id`/`client_secret`、永久性錯誤立即轉 `failed`+選配 `ALERT_WEBHOOK_URL` 告警、前端不再把結構化 502 `publish_failed`/`read_failed` 壓成 `unknown`、跨平台內容池字數防呆)。worker 有累積待部署(見 `docs/DEPLOYS.md` 第 10 列待部署)
-- **已上線主線**:Gmail 唯讀收件匣、Gemini BYOK、YouTube 上傳、Threads/FB/LinkedIn 發佈(worker)、文庫雲端備份、雲端列 Drive、家族串接 U2–U4、寫日記 Diary、貼便條 Post、日記/便條匯出 Obsidian、自動發文管線 P1–P4(含架構 2 無人值守)
-- **候選(待維護者拍板)**:多平台無人值守規則 + PIPELINE P5(`threads_publishing_limit`);DIARY P2 管線串接/P3 匯入/P4 二期;POST P2/P3(細節見各 `docs/*-PLAN.md`)
+- **現況**:619 測(+13)/對比度 32 項/字體稽核/建置/E2E 14 全綠;最新一批=多平台無人值守規則/內容池分帳(P4b:Threads/FB/LinkedIn 各自獨立 `rule:`/`pool-*:`,排程頁管線卡可切換發佈平台)+ Threads 24h 發佈額度唯讀查詢(P5:`GET /api/threads/quota` + 編發器 Threads 卡按下查詢);前批=Worker 安全與自動發文穩態加固(2026-12-13)。worker 有累積待部署(見 `docs/DEPLOYS.md` 第 10 列待部署)
+- **已上線主線**:Gmail 唯讀收件匣、Gemini BYOK、YouTube 上傳、Threads/FB/LinkedIn 發佈(worker)、文庫雲端備份、雲端列 Drive、家族串接 U2–U4、寫日記 Diary、貼便條 Post、日記/便條匯出 Obsidian、自動發文管線 P1–P5(含多平台架構 2 無人值守與 Threads 額度查詢)
+- **候選(待維護者拍板)**:DIARY P2 管線串接/P3 匯入/P4 二期;POST P2/P3(細節見各 `docs/*-PLAN.md`)
 
 ### 架構決策點(2026-09-02 維護者決議;同日收尾歸檔)
 
