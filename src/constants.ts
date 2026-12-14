@@ -736,6 +736,14 @@ export const FAMILY_COPY = {
   peerFeedEmpty: '媒管庫目前沒有待發的排程',
   /** 對方從未發佈摘要、或摘要超過 7 天陳舊時顯示(整區不顯示排程內容)。 */
   peerFeedUnavailable: '還沒收到媒管庫的排程摘要(開啟過媒管庫後就會出現)',
+
+  /** 家族收件匣(接收聲管庫 V2 講稿/草稿或媒管庫送回文案)。 */
+  inboxTitle: (n: number) => `來自家族的待取用文案(${n})`,
+  inboxFromLabel: (from: string) => (from === 'voices-message' ? '聲管庫' : '媒管庫'),
+  inboxApply: '套用到編發器',
+  inboxDismiss: '捨棄',
+  inboxAppliedToast: '已將家族交接文案帶入編發器 ✅',
+  inboxDismissedToast: '已捨棄這筆家族交接文案',
 };
 
 /**

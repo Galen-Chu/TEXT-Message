@@ -157,3 +157,23 @@ describe('pendingToPeerCount', () => {
     expect(pendingToPeerCount({ storage: memStorage(), now: NOW })).toBe(0);
   });
 });
+
+describe('loadInbox / takeHandoff(接收聲管庫等家族交接)', () => {
+  it('只讀 to=text-message 且不影響送往媒管庫的項目', async () => {
+    const { loadInbox, takeHandoff } = await import('./handoff');
+    const raw = serializeHandoff([
+      item({ id: 'to-media', from: 'text-message', to: 'media-message', text: '給媒管庫' }),
+      item({ id: 'from-voices', from: 'voices-message', to: 'text-message', text: '語音講稿' }),
+    ]);
+    const storage = memStorage({ [HANDOFF_KEY]: raw });
+    const inbox = loadInbox({ storage, now: NOW });
+    expect(inbox.map((i) => ({ id: i.id, from: i.from, text: i.text }))).toEqual([
+      { id: 'from-voices', from: 'voices-message', text: '語音講稿' },
+    ]);
+
+    const taken = takeHandoff('from-voices', { storage, now: NOW });
+    expect(taken.item?.text).toBe('語音講稿');
+    expect(taken.inbox).toEqual([]);
+    expect(parseHandoff(storage.map.get(HANDOFF_KEY)!).map((i) => i.id)).toEqual(['to-media']);
+  });
+});

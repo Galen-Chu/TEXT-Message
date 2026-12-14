@@ -117,6 +117,62 @@ export default function FamilyCard({ store }: { store: AppStore }) {
           )}
         </div>
       </div>
+
+      {store.familyInbox.length > 0 && (
+        <div
+          style={{
+            marginTop: 14,
+            paddingTop: 12,
+            borderTop: '1px solid var(--border-2)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div className="t-meta" style={{ fontWeight: 'var(--weight-bold)', color: 'var(--text-sub)' }}>
+            {FAMILY_COPY.inboxTitle(store.familyInbox.length)}
+          </div>
+          {store.familyInbox.map((entry) => (
+            <div
+              key={entry.id}
+              style={{
+                padding: '10px 12px',
+                borderRadius: 10,
+                background: 'var(--surface-soft)',
+                borderLeft: '3px solid var(--brand-fill)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="pill pill-brand">{FAMILY_COPY.inboxFromLabel(entry.from)}</span>
+                <span className="t-meta t-num" style={{ color: 'var(--text-faint)', flex: 1 }}>
+                  {shortDateTimeLabel(entry.createdAt)}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => store.applyFamilyInboxItem(entry.id)}
+                >
+                  {FAMILY_COPY.inboxApply}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ color: 'var(--error)' }}
+                  onClick={() => store.dismissFamilyInboxItem(entry.id)}
+                >
+                  {FAMILY_COPY.inboxDismiss}
+                </button>
+              </div>
+              <div className="t-sub" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                {entry.text}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

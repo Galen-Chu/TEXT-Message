@@ -33,7 +33,7 @@ export interface FamilyStorage {
 }
 
 function isProduct(v: unknown): v is FamilyProduct {
-  return v === 'text-message' || v === 'media-message';
+  return v === 'text-message' || v === 'media-message' || v === 'voices-message';
 }
 
 function isHandoffItem(v: unknown): v is HandoffItem {
@@ -114,5 +114,49 @@ export function pendingToPeerCount(deps: { storage: FamilyStorage; now: number }
     return items.filter((i) => i.to === PEER_PRODUCT).length;
   } catch {
     return 0;
+  }
+}
+
+function inboxOf(items: HandoffItem[]): HandoffItem[] {
+  return items.filter((i) => i.to === THIS_PRODUCT).reverse();
+}
+
+/** 讀取送給文管庫的家族交接收件匣(如聲管庫送來的語音講稿;最新在前)。 */
+export function loadInbox(deps: { storage: FamilyStorage; now: number }): HandoffItem[] {
+  try {
+    const all = parseHandoff(deps.storage.getItem(HANDOFF_KEY));
+    const fresh = pruneHandoff(all, deps.now);
+    if (fresh.length !== all.length) {
+      try {
+        deps.storage.setItem(HANDOFF_KEY, serializeHandoff(fresh));
+      } catch {
+        // 寫回失敗下次再清
+      }
+    }
+    return inboxOf(fresh);
+  } catch {
+    return [];
+  }
+}
+
+/** 取用一筆送給文管庫的交接項目(只刪該筆,不動送往媒管庫等其他項目)。 */
+export function takeHandoff(
+  id: string,
+  deps: { storage: FamilyStorage; now: number },
+): { inbox: HandoffItem[]; item: HandoffItem | null; removeFailed: boolean } {
+  let all: HandoffItem[];
+  try {
+    all = pruneHandoff(parseHandoff(deps.storage.getItem(HANDOFF_KEY)), deps.now);
+  } catch {
+    return { inbox: [], item: null, removeFailed: false };
+  }
+  const item = all.find((i) => i.id === id && i.to === THIS_PRODUCT) ?? null;
+  if (!item) return { inbox: inboxOf(all), item: null, removeFailed: false };
+  const next = all.filter((i) => i !== item);
+  try {
+    deps.storage.setItem(HANDOFF_KEY, serializeHandoff(next));
+    return { inbox: inboxOf(next), item, removeFailed: false };
+  } catch {
+    return { inbox: inboxOf(all), item, removeFailed: true };
   }
 }

@@ -102,8 +102,15 @@ import {
   type NoteExportStamps,
 } from '../services/notes/vaultMarkdown';
 import { isNote, loadNotes, noteInsertText, saveNotes } from '../services/notes/storage';
+import { HANDOFF_KEY } from '../services/family/config';
 import { publishOwnFeed, readPeerFeed, type ScheduleFeed } from '../services/family/feed';
-import { pendingToPeerCount, sendCaptionToPeer } from '../services/family/handoff';
+import {
+  loadInbox as loadFamilyInbox,
+  pendingToPeerCount,
+  sendCaptionToPeer,
+  takeHandoff as takeFamilyHandoff,
+  type HandoffItem,
+} from '../services/family/handoff';
 import { clearStoredSyncCode, loadStoredSyncCode, saveStoredSyncCode } from '../services/library/codeStore';
 import { codeIdOf, decryptLibraryBlob, encryptLibraryBlob } from '../services/library/crypto';
 import {
@@ -544,15 +551,29 @@ export function useAppStore() {
     saveNotesExportState(notesExport, localStorage);
   }, [notesExport]);
 
-  // ── 家族串接(U3/U4,2026-10-12):契約鍵 family:*,不互讀對方內部鍵 ──
+  // ── 家族串接(U3/U4,2026-10-12 + V2 接收聲管庫講稿,2026-12-13):契約鍵 family:* ──
   const [familyPendingCount, setFamilyPendingCount] = useState(0);
   const [familyPeerFeed, setFamilyPeerFeed] = useState<ScheduleFeed | null>(null);
+  const [familyInbox, setFamilyInbox] = useState<HandoffItem[]>([]);
 
-  /** 開站時讀一次:自己送出待取用的筆數、對方發佈的排程摘要(陳舊即 null)。 */
+  /** 開站與跨分頁 storage/focus 時重讀家族佇列與排程摘要。 */
   useEffect(() => {
-    const now = Date.now();
-    setFamilyPendingCount(pendingToPeerCount({ storage: localStorage, now }));
-    setFamilyPeerFeed(readPeerFeed({ storage: localStorage, now }));
+    const refresh = () => {
+      const now = Date.now();
+      setFamilyPendingCount(pendingToPeerCount({ storage: localStorage, now }));
+      setFamilyPeerFeed(readPeerFeed({ storage: localStorage, now }));
+      setFamilyInbox(loadFamilyInbox({ storage: localStorage, now }));
+    };
+    refresh();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === HANDOFF_KEY || e.key === null) refresh();
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', refresh);
+    };
   }, []);
 
   /** U4:只寫自己那把鍵。排程變動即更新摘要(對方開站時才會讀,不必即時推送)。 */
@@ -582,6 +603,27 @@ export function useAppStore() {
       }
       setFamilyPendingCount(count);
       showToast(FAMILY_COPY.sentToast(count));
+    },
+    [showToast],
+  );
+
+  const applyFamilyInboxItem = useCallback(
+    (id: string) => {
+      const { inbox, item } = takeFamilyHandoff(id, { storage: localStorage, now: Date.now() });
+      setFamilyInbox(inbox);
+      if (!item) return;
+      setDraftText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${item.text}` : item.text));
+      setActiveTab('draft');
+      showToast(FAMILY_COPY.inboxAppliedToast);
+    },
+    [showToast],
+  );
+
+  const dismissFamilyInboxItem = useCallback(
+    (id: string) => {
+      const { inbox, item } = takeFamilyHandoff(id, { storage: localStorage, now: Date.now() });
+      setFamilyInbox(inbox);
+      if (item) showToast(FAMILY_COPY.inboxDismissedToast);
     },
     [showToast],
   );
@@ -2547,6 +2589,9 @@ export function useAppStore() {
     sendToMediaMessage,
     familyPendingCount,
     familyPeerFeed,
+    familyInbox,
+    applyFamilyInboxItem,
+    dismissFamilyInboxItem,
     gmail,
     youtube,
     threadsProxy,

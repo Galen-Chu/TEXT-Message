@@ -12,7 +12,7 @@
  */
 
 /** 產品識別字(契約欄位值,勿隨 UI 命名變動)。 */
-export type FamilyProduct = 'text-message' | 'media-message';
+export type FamilyProduct = 'text-message' | 'media-message' | 'voices-message';
 
 export const THIS_PRODUCT: FamilyProduct = 'text-message';
 export const PEER_PRODUCT: FamilyProduct = 'media-message';
