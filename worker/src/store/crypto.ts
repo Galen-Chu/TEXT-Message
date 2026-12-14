@@ -75,3 +75,15 @@ export async function hmacHex(message: string, hexKey: string): Promise<string> 
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 }
+
+/** 常數時間字串比較(防時序側通道;用於 Bearer API key 與簽章比對)。 */
+export function timingSafeEqualStr(a: string, b: string): boolean {
+  const aBytes = new TextEncoder().encode(a);
+  const bBytes = new TextEncoder().encode(b);
+  const maxLen = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
+  }
+  return diff === 0;
+}

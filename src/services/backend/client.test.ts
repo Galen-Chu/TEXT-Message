@@ -3,6 +3,9 @@ import {
   addPoolItems,
   cancelThreadsQueueItem,
   checkThreadsStatus,
+  disconnectFacebook,
+  disconnectLinkedIn,
+  disconnectThreads,
   getPostingRule,
   listPool,
   listThreadsQueue,
@@ -94,11 +97,66 @@ describe('requestJson(經各 API 驗證)', () => {
     ).toEqual({ ok: true, data: { ok: true } });
   });
 
-  it('非 JSON 錯誤回應不爆,對應 unknown', async () => {
+  it('非 JSON 錯誤回應不爆,對應 unknown;結構化 502(publish_failed/read_failed)與 401(token_expired/unauthorized)如實傳回', async () => {
     const bad: Fetcher = async () => new Response('<html>', { status: 500 });
     expect(
       await listThreadsQueue({ base: BASE, installId: INSTALL, fetcher: bad }),
     ).toEqual({ ok: false, code: 'unknown' });
+
+    const pubFail: Fetcher = async () =>
+      new Response(JSON.stringify({ error: 'publish_failed', detail: 'meta 500' }), { status: 502 });
+    expect(
+      await publishThreadsNow({ base: BASE, installId: INSTALL, text: 'hi', fetcher: pubFail }),
+    ).toEqual({ ok: false, code: 'publish_failed' });
+
+    const expired: Fetcher = async () =>
+      new Response(JSON.stringify({ error: 'token_expired' }), { status: 401 });
+    expect(
+      await publishThreadsNow({ base: BASE, installId: INSTALL, text: 'hi', fetcher: expired }),
+    ).toEqual({ ok: false, code: 'token_expired' });
+
+    const unauth: Fetcher = async () =>
+      new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+    expect(
+      await checkThreadsStatus({ base: BASE, installId: INSTALL, fetcher: unauth }),
+    ).toEqual({ ok: false, code: 'unauthorized' });
+  });
+
+  it('disconnect 與選配 apiKey Bearer header 請求形狀', async () => {
+    const calls: Array<{ url: string; method: string; auth: string; body: string }> = [];
+    const fetcher: Fetcher = async (url, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      calls.push({
+        url: String(url),
+        method: String(init?.method ?? ''),
+        auth: headers.Authorization ?? '',
+        body: String(init?.body ?? ''),
+      });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+    await disconnectThreads({ base: BASE, installId: INSTALL, apiKey: 'k-1', fetcher });
+    await disconnectFacebook({ base: BASE, installId: INSTALL, apiKey: 'k-1', fetcher });
+    await disconnectLinkedIn({ base: BASE, installId: INSTALL, apiKey: 'k-1', fetcher });
+    expect(calls).toEqual([
+      {
+        url: `${BASE}/api/threads/disconnect`,
+        method: 'POST',
+        auth: 'Bearer k-1',
+        body: JSON.stringify({ installId: INSTALL }),
+      },
+      {
+        url: `${BASE}/api/facebook/disconnect`,
+        method: 'POST',
+        auth: 'Bearer k-1',
+        body: JSON.stringify({ installId: INSTALL }),
+      },
+      {
+        url: `${BASE}/api/linkedin/disconnect`,
+        method: 'POST',
+        auth: 'Bearer k-1',
+        body: JSON.stringify({ installId: INSTALL }),
+      },
+    ]);
   });
 });
 

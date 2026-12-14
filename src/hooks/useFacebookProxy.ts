@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   checkFacebookStatus,
+  disconnectFacebook,
   facebookAuthStartUrl,
   publishFacebookNow,
   scheduleFacebookPost,
@@ -23,11 +24,15 @@ export interface UseFacebookProxyResult {
   status: FacebookProxyStatus;
   /** 已連線時的粉專名稱(worker 保管的中繼資訊;未連線為 null)。 */
   pageName: string | null;
+  /** 後端模式:'system' = secret 系統模式(不可由前端中斷);'oauth' = 每安裝 OAuth。 */
+  mode: 'system' | 'oauth' | null;
   /** OAuth 導回後的一次性回報(connected/error);重新查詢後清除。 */
   authReturn: FbAuthReturn;
   refresh: () => Promise<void>;
   /** 開新分頁進行 Meta 授權。 */
   connect: () => void;
+  /** 主動撤銷並清除 worker KV 中保存的加密 page token(系統模式會回 system_mode_readonly)。 */
+  disconnect: () => Promise<BackendResult<{ ok: boolean }>>;
   /** 回傳 null = 連點被同步鎖忽略(呼叫端靜默返回,不視為錯誤)。 */
   publish: (text: string) => Promise<BackendResult<{ id: string }> | null>;
   schedule: (text: string, publishAt: number) => Promise<BackendResult<{ itemId: string }> | null>;
@@ -40,6 +45,7 @@ export function useFacebookProxy(): UseFacebookProxyResult {
     BACKEND_ENABLED ? 'unknown' : 'disabled',
   );
   const [pageName, setPageName] = useState<string | null>(null);
+  const [mode, setMode] = useState<'system' | 'oauth' | null>(null);
   const [authReturn, setAuthReturn] = useState<FbAuthReturn>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -54,6 +60,7 @@ export function useFacebookProxy(): UseFacebookProxyResult {
     if (r.ok) {
       setStatus(r.data.connected ? 'connected' : 'disconnected');
       setPageName(r.data.connected ? r.data.pageName : null);
+      setMode(r.data.mode ?? null);
     } else {
       setStatus('error');
     }
@@ -110,6 +117,17 @@ export function useFacebookProxy(): UseFacebookProxyResult {
     window.open(facebookAuthStartUrl(BACKEND_API_BASE, installId), '_blank');
   }, [installId]);
 
+  const disconnect = useCallback(async (): Promise<BackendResult<{ ok: boolean }>> => {
+    if (!BACKEND_ENABLED) return { ok: false, code: 'not_connected' };
+    const r = await disconnectFacebook({ base: BACKEND_API_BASE, installId });
+    if (r.ok) {
+      setStatus('disconnected');
+      setPageName(null);
+      setAuthReturn(null);
+    }
+    return r;
+  }, [installId]);
+
   const publish = useCallback(
     async (text: string) => {
       // 同步鎖(busyRef):防同一影格內的快速連點在 React 重渲染前穿過 disabled 屬性
@@ -145,9 +163,11 @@ export function useFacebookProxy(): UseFacebookProxyResult {
     enabled: BACKEND_ENABLED,
     status,
     pageName,
+    mode,
     authReturn,
     refresh,
     connect,
+    disconnect,
     publish,
     schedule,
     busy,

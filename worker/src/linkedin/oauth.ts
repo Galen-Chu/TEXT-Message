@@ -100,9 +100,13 @@ export async function exchangeLinkedInCode(
   };
 }
 
-/** 盡力刷新(僅合作夥伴 App 有程式化 refresh token;無則回 null,呼叫端導向重新授權)。 */
+/**
+ * 盡力刷新(僅合作夥伴 App 有程式化 refresh token;無則回 null,呼叫端導向重新授權)。
+ * 官方規範:POST /oauth/v2/accessToken 的 refresh_token grant 必帶 client_id 與 client_secret。
+ * 文件:https://learn.microsoft.com/en-us/linkedin/shared/authentication/programmatic-refresh-tokens
+ */
 export async function refreshLinkedInToken(
-  opts: { refreshToken: string },
+  opts: { refreshToken: string; clientId: string; clientSecret: string },
   fetcher: Fetcher = fetch,
 ): Promise<{ accessToken: string; refreshToken: string; expiresIn: number; refreshExpiresIn: number } | null> {
   if (!opts.refreshToken) return null;
@@ -111,6 +115,8 @@ export async function refreshLinkedInToken(
     {
       grant_type: 'refresh_token',
       refresh_token: opts.refreshToken,
+      client_id: opts.clientId,
+      client_secret: opts.clientSecret,
     },
     fetcher,
     'token refresh',

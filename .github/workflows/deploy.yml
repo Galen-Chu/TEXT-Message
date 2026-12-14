@@ -36,13 +36,18 @@ jobs:
           if [ -n "$GMAIL_CLIENT_ID" ]; then
             printf 'VITE_GMAIL_CLIENT_ID=%s\n' "$GMAIL_CLIENT_ID" > .env.production
           fi
-      # 後端輔助(選用):secret BACKEND_API_BASE 缺漏 = 半自動模式建置(不失敗)
+      # 後端輔助(選用):secret BACKEND_API_BASE 缺漏 = 半自動模式建置(不失敗);
+      # BACKEND_API_KEY(選用)對應 worker secret WORKER_API_KEY,缺漏 = 不附 Bearer 憑證
       - name: Write backend API base env
         env:
           BACKEND_API_BASE: ${{ secrets.BACKEND_API_BASE }}
+          BACKEND_API_KEY: ${{ secrets.BACKEND_API_KEY }}
         run: |
           if [ -n "$BACKEND_API_BASE" ]; then
             printf 'VITE_API_BASE=%s\n' "$BACKEND_API_BASE" >> .env.production
+          fi
+          if [ -n "$BACKEND_API_KEY" ]; then
+            printf 'VITE_API_KEY=%s\n' "$BACKEND_API_KEY" >> .env.production
           fi
       # 雲端列 Drive(選用):secret DRIVE_CLIENT_ID 缺漏 = 沿用 Gmail 用戶端,建置不失敗
       - name: Write Drive client ID env

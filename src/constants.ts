@@ -71,10 +71,12 @@ export const ACCOUNTS_COPY = {
   statusError: '連線異常',
   statusSemiAuto: '半自動',
   reconnect: '重新連接',
+  disconnect: '中斷連線',
+  disconnectedToast: (label: string) => `已中斷 ${label} 連線並清除後端 token`,
   semiAutoNote: '未設定後端,此平台維持半自動發佈(在編發器一鍵複製內容並開啟平台)',
   notes: [
     '連接會開新分頁完成平台授權,完成後自動回到本頁',
-    'Threads / Facebook / LinkedIn 的 token 由你自己的 worker 加密保管;YouTube token 只存在這個分頁的記憶體,關閉分頁即失效',
+    'Threads / Facebook / LinkedIn 的 token 由你自己的 worker 加密保管,可隨時於此中斷連線清除;YouTube token 只存在這個分頁的記憶體,關閉分頁即失效',
     '郵件匣 Gmail 與雲端列 Drive 的連線各自留在它們的頁籤——資料邊界不同(兩者皆唯讀且內容不落地),刻意不收進這張卡',
   ],
 };
@@ -108,6 +110,8 @@ export const THREADS_INTERACTIONS_COPY = {
   /** 缺 threads_read_replies:舊 token 沒有這個權限,必須重新授權一次。 */
   scopeRequired:
     '需要重新連接 Threads:讀取留言是新增的唯讀權限,先前的授權沒有包含它(重新連接後即可)',
+  /** token 已過期且自動續約失敗:引導直接重新授權。 */
+  tokenExpired: 'Threads 授權已過期且無法自動續約,請重新連接一次即可恢復讀取',
   reconnect: '重新連接 Threads',
   readFailed: '讀取失敗,稍後再試',
   anonymous: '(未知帳號)',
@@ -591,6 +595,10 @@ export const BACKEND_ERROR_COPY: Record<string, string> = {
   not_pending: '該項目已處理,無法取消',
   forbidden_origin: '後端未允許此網站來源(檢查 worker 的 FRONTEND_URL 設定)',
   publish_failed: '後端發佈失敗,請稍後再試或檢查 worker 日誌',
+  read_failed: '後端讀取平台資料失敗,請稍後再試',
+  token_expired: 'Threads 授權已過期且無法自動續約,請到「自媒體 → 平台帳號」重新連接',
+  unauthorized: '後端 API 存取憑證未通過驗證(請檢查 WORKER_API_KEY 與前端設定)',
+  system_mode_readonly: '目前為系統工作人員模式,撤銷權限請至 Meta 商業組合後台操作',
   unknown: '後端服務異常,請稍後再試',
 };
 
@@ -624,6 +632,7 @@ export const BACKEND_FB_COPY = {
 export const BACKEND_FB_ERROR_COPY: Record<string, string> = {
   not_connected: '尚未連接 Facebook 粉專,請先完成授權',
   invalid_text: '貼文內容無效(空白或超過 Facebook 上限)',
+  token_expired: 'Facebook 粉專授權已失效,請到「自媒體 → 平台帳號」重新連接',
 };
 
 /** LinkedIn 發佈卡(2026-10-07;鏡像 Threads 卡,個人檔案文字貼文)。 */
@@ -654,6 +663,7 @@ export const BACKEND_LINKEDIN_COPY = {
 export const BACKEND_LINKEDIN_ERROR_COPY: Record<string, string> = {
   not_connected: '尚未連接 LinkedIn,請先完成授權',
   invalid_text: '貼文內容無效(空白或超過 LinkedIn 3000 字上限)',
+  token_expired: 'LinkedIn 授權已過期且無法自動續約,請到「自媒體 → 平台帳號」重新連接',
 };
 
 /** 發佈卡(D14,2026-10-03):單卡+平台頁簽;連接/發佈依平台,半自動平台提供複製+深連結。 */

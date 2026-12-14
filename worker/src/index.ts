@@ -11,9 +11,12 @@
  *   GET  /auth/facebook/callback?code&state        → 換長效 token、取首個粉專 page token 加密保存
  *   GET  /auth/linkedin/start?install=<id>         → 302 至 LinkedIn 授權頁(2026-10-07)
  *   GET  /auth/linkedin/callback?code&state        → 交換 60 天 token+member id 加密保存
- *   POST /api/threads/publish   {installId, text}            → 立即代發
+ *   POST /api/threads/publish   {installId, text}            → 立即代發(含到期前自動續約)
+ *   POST /api/threads/disconnect {installId}                 → 撤銷/清除 KV 內 token
  *   POST /api/facebook/publish  {installId, text}            → FB 粉專立即發佈
- *   POST /api/linkedin/publish  {installId, text}            → LinkedIn 個人檔案立即發佈
+ *   POST /api/facebook/disconnect {installId}                → 撤銷/清除 KV 內 token
+ *   POST /api/linkedin/publish  {installId, text}            → LinkedIn 個人檔案立即發佈(含續約)
+ *   POST /api/linkedin/disconnect {installId}                → 撤銷/清除 KV 內 token
  *   POST /api/schedule          {installId, text, publishAt, platform?} → 加入排程佇列(platform 預設 threads)
  *   GET  /api/queue?install=<id>                            → 檢視佇列
  *   POST /api/queue/cancel      {installId, itemId}          → 取消排程
@@ -22,8 +25,10 @@
  *   GET  /api/pool?install=<id>                             → 內容池(FIFO:第一筆=下次要發的)
  *   POST /api/pool/add    {installId, texts[], platform?, source?} → 補池
  *   POST /api/pool/remove {installId, itemId | all:true}    → 刪一筆 / 清空
- * cron(每小時整點,見 wrangler.toml):①先依規則把池裡的一筆 materialize 成 pending 佇列項目
- *   ②掃描到期項目並依 platform 代發,失敗指數退避重試(上限 3 次)③清掃過期終局項目。
+ * cron(每小時整點,見 wrangler.toml):⓪UTC 00:00 每日主動巡檢續約到期 token
+ *   ①先依規則把池裡的一筆 materialize 成 pending 佇列項目
+ *   ②掃描到期項目並依 platform 代發,暫時性失敗指數退避重試(上限 3 次)、永久性失敗立即轉 failed 並發送選配告警 Webhook
+ *   ③清掃過期終局項目。
  */
 import type { Env } from './config';
 import { facebookSystemUserMode, QUEUE_TERMINAL_TTL_SECONDS } from './config';
@@ -36,10 +41,13 @@ import {
   QUEUE_PREFIX,
   type QueueItem,
 } from './queue/due';
-import { hmacHex } from './store/crypto';
+import { hmacHex, timingSafeEqualStr } from './store/crypto';
 import {
   addPoolItem,
+  deleteFacebookToken,
+  deleteLinkedInToken,
   deletePoolKey,
+  deleteThreadsToken,
   listPoolEntries,
   listQueueItems,
   listRules,
@@ -68,8 +76,6 @@ import {
   buildLinkedInAuthorizeUrl,
   exchangeLinkedInCode,
   fetchLinkedInMember,
-  needsLinkedInRefresh,
-  refreshLinkedInToken,
 } from './linkedin/oauth';
 import { publishFacebookText, validateFacebookText } from './facebook/publish';
 import { loadLibraryBlob, isValidCodeId, saveLibraryBlob, validateSaveRequest } from './library/store';
@@ -86,11 +92,16 @@ import {
   buildAuthorizeUrl,
   exchangeCode,
   exchangeLongLived,
-  needsRefresh,
   parseState,
-  refreshToken,
   serializeState,
 } from './threads/oauth';
+import {
+  refreshExpiringTokens,
+  resolveLinkedInToken,
+  resolveThreadsToken,
+  TokenExpiredError,
+} from './tokens';
+import { notifyPublishFailed } from './alerts/webhook';
 
 const INSTALL_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 /** 排程時間界線:未來 1 秒 ~ 90 天。 */
@@ -113,16 +124,54 @@ function corsHeaders(env: Env): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': new URL(env.FRONTEND_URL).origin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Install-Id',
     'Access-Control-Max-Age': '86400',
   };
 }
 
-/** /api/* 的 CORS 檢查:Origin 必須等於 FRONTEND_URL 的 origin(無 Origin 的非瀏覽器請求放行,如 curl 驗收)。 */
+/** Origin 是否明確等於 FRONTEND_URL 的 origin(無 Origin 回 false)。 */
+export function hasMatchingOrigin(request: Request, env: Env): boolean {
+  const origin = request.headers.get('Origin');
+  if (!origin) return false;
+  return origin === new URL(env.FRONTEND_URL).origin;
+}
+
+/** /api/* 的 CORS 檢查:Origin 必須等於 FRONTEND_URL 的 origin(無 Origin 的非瀏覽器請求預設放行,敏感系統模式另加嚴格檢查)。 */
 function checkCors(request: Request, env: Env): boolean {
   const origin = request.headers.get('Origin');
   if (!origin) return true;
   return origin === new URL(env.FRONTEND_URL).origin;
+}
+
+/**
+ * 選配 Worker API 密鑰檢查(Authorization: Bearer <WORKER_API_KEY>)。
+ * 未設 WORKER_API_KEY 時回傳 true(向後相容既有部署);設定後所有 /api/* 皆須帶正確 Bearer 憑證。
+ */
+export function checkApiKey(request: Request, env: Env): boolean {
+  const expected = env.WORKER_API_KEY?.trim();
+  if (!expected) return true;
+  const auth = request.headers.get('Authorization') ?? '';
+  const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
+  if (!match) return false;
+  return timingSafeEqualStr(match[1].trim(), expected);
+}
+
+/**
+ * 系統工作人員模式的額外存取防線:
+ * FACEBOOK_PAGE_TOKEN 為全站單租戶 secret(不綁 installId),若未設定 WORKER_API_KEY,
+ * 嚴格要求請求必須帶與 FRONTEND_URL 一致的 Origin(禁止無 Origin 的匿名 curl 直接發粉專或讀診斷)。
+ */
+export function isAllowedInSystemMode(request: Request, env: Env): boolean {
+  if (env.WORKER_API_KEY?.trim()) return true; // 已通過 checkApiKey 驗證
+  return hasMatchingOrigin(request, env);
+}
+
+/** 讀取 installId:支援 X-Install-Id header(避免進 URL 日誌),回溯相容 body.installId 與 ?install=。 */
+function readInstallId(request: Request, url: URL, body?: Record<string, unknown>): string {
+  const fromHeader = request.headers.get('X-Install-Id')?.trim();
+  if (fromHeader) return fromHeader;
+  if (body && body.installId !== undefined) return String(body.installId ?? '');
+  return url.searchParams.get('install') ?? '';
 }
 
 async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
@@ -186,6 +235,31 @@ export async function materializeRules(env: Env, now: number): Promise<void> {
       const publishAt = ruleFireAt(rule, date);
       if (!Number.isFinite(publishAt)) continue;
       await deletePoolKey(env.QUEUE, next.key);
+      // 跨平台防呆:若補池後規則切換到字數上限更嚴格的平台(如 FB→Threads),直接標記 failed
+      // 讓使用者在雲端佇列可見並收到告警,不進入無效重試迴圈
+      if (!validTextFor(rule.platform, next.item.text)) {
+        const invalidItem: QueueItem = {
+          id: itemId,
+          installId: rule.installId,
+          platform: rule.platform,
+          text: next.item.text,
+          publishAt,
+          status: 'failed',
+          attempts: 1,
+          lastError: `invalid_text: exceeds ${rule.platform} limit`,
+        };
+        await saveQueueItem(env.QUEUE, invalidItem);
+        await saveRule(env.QUEUE, { ...rule, lastFiredDate: date, lastFiredAt: now });
+        await notifyPublishFailed({
+          webhookUrl: env.ALERT_WEBHOOK_URL,
+          platform: invalidItem.platform,
+          itemId: invalidItem.id,
+          attempts: invalidItem.attempts,
+          error: invalidItem.lastError ?? 'invalid_text',
+          failedAt: now,
+        });
+        continue;
+      }
       const item: QueueItem = {
         id: itemId,
         installId: rule.installId,
@@ -359,30 +433,40 @@ export default {
       }
     }
 
-    // ---- API(需通過 CORS 檢查)----
+    // ---- API(需通過 CORS 與選配 API 密鑰檢查)----
     if (!url.pathname.startsWith('/api/')) return json({ error: 'not_found' }, 404, cors);
     if (!checkCors(request, env)) return json({ error: 'forbidden_origin' }, 403);
+    if (!checkApiKey(request, env)) return json({ error: 'unauthorized' }, 401, cors);
 
     if (url.pathname === '/api/threads/status' && request.method === 'GET') {
-      const installId = url.searchParams.get('install') ?? '';
+      const installId = readInstallId(request, url);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       const token = await loadThreadsToken(env.QUEUE, installId, env.TOKEN_ENCRYPTION_KEY);
       // 僅回報「是否已連線」,不揭露 token 內容
       return json({ connected: !!token }, 200, cors);
     }
 
+    if (url.pathname === '/api/threads/disconnect' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const installId = readInstallId(request, url, body);
+      if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
+      await deleteThreadsToken(env.QUEUE, installId);
+      return json({ ok: true }, 200, cors);
+    }
+
     if (url.pathname === '/api/threads/publish' && request.method === 'POST') {
       const body = await readJsonBody(request);
-      const installId = String(body.installId ?? '');
+      const installId = readInstallId(request, url, body);
       const text = String(body.text ?? '');
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       if (!validateThreadsText(text).ok) return json({ error: 'invalid_text' }, 400, cors);
-      const token = await loadThreadsToken(env.QUEUE, installId, env.TOKEN_ENCRYPTION_KEY);
-      if (!token) return json({ error: 'not_connected' }, 404, cors);
       try {
+        const token = await resolveThreadsToken(env, installId);
+        if (!token) return json({ error: 'not_connected' }, 404, cors);
         const outcome = await publishThreadsText({ userId: token.userId, text, accessToken: token.accessToken });
         return json(outcome, 200, cors);
       } catch (err) {
+        if (err instanceof TokenExpiredError) return json({ error: 'token_expired' }, 401, cors);
         return json({ error: 'publish_failed', detail: String(err).slice(0, 200) }, 502, cors);
       }
     }
@@ -390,18 +474,19 @@ export default {
     // 互動唯讀代讀(2026-10-14):以代管 token 打 Threads 唯讀 API,**回應直接轉傳、不寫 KV**。
     // 互動內容不經儲存媒介,故另加 no-store 避免任何中間層留快取;「未讀」判定在前端。
     if (url.pathname === '/api/threads/interactions' && request.method === 'GET') {
-      const installId = url.searchParams.get('install') ?? '';
+      const installId = readInstallId(request, url);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
-      const token = await loadThreadsToken(env.QUEUE, installId, env.TOKEN_ENCRYPTION_KEY);
-      if (!token) return json({ error: 'not_connected' }, 404, cors);
       const noStore = { ...cors, 'Cache-Control': 'no-store' };
       try {
+        const token = await resolveThreadsToken(env, installId);
+        if (!token) return json({ error: 'not_connected' }, 404, noStore);
         const outcome = await fetchThreadsInteractions({
           userId: token.userId,
           accessToken: token.accessToken,
         });
         return json(outcome, 200, noStore);
       } catch (err) {
+        if (err instanceof TokenExpiredError) return json({ error: 'token_expired' }, 401, noStore);
         // 權限不足與一般讀取失敗必須分開:前者要使用者重新連接(補 threads_read_replies),
         // 混成同一個錯誤會讓使用者對著「讀取失敗」重試到放棄
         if (err instanceof ThreadsScopeError) return json({ error: 'scope_required' }, 403, noStore);
@@ -410,7 +495,7 @@ export default {
     }
 
     if (url.pathname === '/api/facebook/status' && request.method === 'GET') {
-      const installId = url.searchParams.get('install') ?? '';
+      const installId = readInstallId(request, url);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       // 系統工作人員模式:token 由 worker secret 保管,全站直接可用(不經 per-install OAuth)
       if (facebookSystemUserMode(env)) {
@@ -421,12 +506,22 @@ export default {
       return json({ connected: !!token, pageName: token?.pageName ?? null, mode: 'oauth' }, 200, cors);
     }
 
+    if (url.pathname === '/api/facebook/disconnect' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const installId = readInstallId(request, url, body);
+      if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
+      if (facebookSystemUserMode(env)) return json({ error: 'system_mode_readonly' }, 409, cors);
+      await deleteFacebookToken(env.QUEUE, installId);
+      return json({ ok: true }, 200, cors);
+    }
+
     if (url.pathname === '/api/facebook/diag' && request.method === 'GET') {
       // 系統模式診斷(2026-10-02,排查 #200):回 token 實際權限與粉專存取任務。
       // 僅在被明確要求時用於維運排查;不揭露 token 本體。
-      const installId = url.searchParams.get('install') ?? '';
+      const installId = readInstallId(request, url);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       if (!facebookSystemUserMode(env)) return json({ error: 'not_system_mode' }, 400, cors);
+      if (!isAllowedInSystemMode(request, env)) return json({ error: 'forbidden_origin' }, 403, cors);
       try {
         const d = await facebookDiagnostics({ accessToken: env.FACEBOOK_PAGE_TOKEN as string });
         return json(d, 200, cors);
@@ -437,13 +532,14 @@ export default {
 
     if (url.pathname === '/api/facebook/publish' && request.method === 'POST') {
       const body = await readJsonBody(request);
-      const installId = String(body.installId ?? '');
+      const installId = readInstallId(request, url, body);
       const text = String(body.text ?? '');
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       if (!validateFacebookText(text).ok) return json({ error: 'invalid_text' }, 400, cors);
       let pageId: string;
       let accessToken: string;
       if (facebookSystemUserMode(env)) {
+        if (!isAllowedInSystemMode(request, env)) return json({ error: 'forbidden_origin' }, 403, cors);
         pageId = env.FACEBOOK_PAGE_ID as string;
         accessToken = env.FACEBOOK_PAGE_TOKEN as string;
       } else {
@@ -462,12 +558,15 @@ export default {
 
     if (url.pathname === '/api/schedule' && request.method === 'POST') {
       const body = await readJsonBody(request);
-      const installId = String(body.installId ?? '');
+      const installId = readInstallId(request, url, body);
       const text = String(body.text ?? '');
       const publishAt = Number(body.publishAt ?? 0);
       // platform:'threads'(預設,回溯相容既有前端)| 'facebook' | 'linkedin'
       const platform = normalizePlatform(body.platform);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
+      if (platform === 'facebook' && facebookSystemUserMode(env) && !isAllowedInSystemMode(request, env)) {
+        return json({ error: 'forbidden_origin' }, 403, cors);
+      }
       if (!validTextFor(platform, text)) return json({ error: 'invalid_text' }, 400, cors);
       if (!Number.isFinite(publishAt) || publishAt <= Date.now() || publishAt > Date.now() + MAX_SCHEDULE_AHEAD_MS) {
         return json({ error: 'invalid_publish_at' }, 400, cors);
@@ -485,24 +584,32 @@ export default {
       return json({ itemId: item.id }, 201, cors);
     }
 
-    // ---- 文庫雲端備份(方案 A,2026-10-05;payload 為瀏覽器加密之密文,worker 不解析)----
+    // ---- LinkedIn(2026-10-07)----
     if (url.pathname === '/api/linkedin/status' && request.method === 'GET') {
-      const installId = url.searchParams.get('install') ?? '';
+      const installId = readInstallId(request, url);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       const token = await loadLinkedInToken(env.QUEUE, installId, env.TOKEN_ENCRYPTION_KEY);
       // 僅回報「是否已連線」與會員名稱,不揭露 token 內容
       return json({ connected: !!token, memberName: token?.memberName ?? null }, 200, cors);
     }
 
+    if (url.pathname === '/api/linkedin/disconnect' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const installId = readInstallId(request, url, body);
+      if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
+      await deleteLinkedInToken(env.QUEUE, installId);
+      return json({ ok: true }, 200, cors);
+    }
+
     if (url.pathname === '/api/linkedin/publish' && request.method === 'POST') {
       const body = await readJsonBody(request);
-      const installId = String(body.installId ?? '');
+      const installId = readInstallId(request, url, body);
       const text = String(body.text ?? '');
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       if (!validateLinkedInText(text).ok) return json({ error: 'invalid_text' }, 400, cors);
-      const token = await loadLinkedInToken(env.QUEUE, installId, env.TOKEN_ENCRYPTION_KEY);
-      if (!token) return json({ error: 'not_connected' }, 404, cors);
       try {
+        const token = await resolveLinkedInToken(env, installId);
+        if (!token) return json({ error: 'not_connected' }, 404, cors);
         const outcome = await publishLinkedInText({
           memberId: token.memberId,
           text,
@@ -510,10 +617,12 @@ export default {
         });
         return json(outcome, 200, cors);
       } catch (err) {
+        if (err instanceof TokenExpiredError) return json({ error: 'token_expired' }, 401, cors);
         return json({ error: 'publish_failed', detail: String(err).slice(0, 200) }, 502, cors);
       }
     }
 
+    // ---- 文庫雲端備份(方案 A,2026-10-05;payload 為瀏覽器加密之密文,worker 不解析)----
     if (url.pathname === '/api/library/save' && request.method === 'POST') {
       const body = await readJsonBody(request) as { codeId?: unknown; data?: unknown; iv?: unknown; savedAt?: unknown };
       const valid = validateSaveRequest(body);
@@ -531,7 +640,7 @@ export default {
     }
 
     if (url.pathname === '/api/queue' && request.method === 'GET') {
-      const installId = url.searchParams.get('install') ?? '';
+      const installId = readInstallId(request, url);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       const items = await listQueueItems(env.QUEUE, `${QUEUE_PREFIX}${installId}:`);
       return json({ items }, 200, cors);
@@ -539,7 +648,7 @@ export default {
 
     if (url.pathname === '/api/queue/cancel' && request.method === 'POST') {
       const body = await readJsonBody(request);
-      const installId = String(body.installId ?? '');
+      const installId = readInstallId(request, url, body);
       const itemId = String(body.itemId ?? '');
       if (!INSTALL_ID_RE.test(installId) || !itemId) return json({ error: 'invalid_request' }, 400, cors);
       const item = await loadQueueItem(env.QUEUE, installId, itemId);
@@ -552,14 +661,14 @@ export default {
     // ---- 無人值守發文:規則 + 內容池(架構 2 / P4,2026-12-08)----
     // 池裡是瀏覽器生成好的貼文成品文字 → 落在既有資料邊界紅線內,紅線零修訂。
     if (url.pathname === '/api/rule' && request.method === 'GET') {
-      const installId = url.searchParams.get('install') ?? '';
+      const installId = readInstallId(request, url);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       return json({ rule: await loadRule(env.QUEUE, installId) }, 200, cors);
     }
 
     if (url.pathname === '/api/rule' && request.method === 'POST') {
       const body = await readJsonBody(request);
-      const installId = String(body.installId ?? '');
+      const installId = readInstallId(request, url, body);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       const time = String(body.time ?? '');
       if (parseHhMm(time) === null) return json({ error: 'invalid_time' }, 400, cors);
@@ -568,6 +677,10 @@ export default {
         return json({ error: 'invalid_timezone' }, 400, cors);
       }
       const enabled = body.enabled === true;
+      const platform = normalizePlatform(body.platform);
+      if (platform === 'facebook' && facebookSystemUserMode(env) && !isAllowedInSystemMode(request, env)) {
+        return json({ error: 'forbidden_origin' }, 403, cors);
+      }
       const existing = await loadRule(env.QUEUE, installId);
       // startDate=「啟用當日」:當天刻意不補發,從隔天起算(人審窗口,同架構 1 的「從明天起」)。
       // 已啟用中只改時間/平台 → 保留原 startDate,不必再等一天。
@@ -578,7 +691,7 @@ export default {
       const rule: PostingRule = {
         installId,
         enabled,
-        platform: normalizePlatform(body.platform),
+        platform,
         time,
         tzOffsetMinutes,
         startDate,
@@ -590,7 +703,7 @@ export default {
     }
 
     if (url.pathname === '/api/pool' && request.method === 'GET') {
-      const installId = url.searchParams.get('install') ?? '';
+      const installId = readInstallId(request, url);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       const entries = await listPoolEntries(env.QUEUE, installId);
       // FIFO:items[0] 就是下次規則到點要發的那篇(前端據此誠實預覽「明天要發什麼」)
@@ -603,7 +716,7 @@ export default {
 
     if (url.pathname === '/api/pool/add' && request.method === 'POST') {
       const body = await readJsonBody(request);
-      const installId = String(body.installId ?? '');
+      const installId = readInstallId(request, url, body);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       const texts = Array.isArray(body.texts) ? body.texts : [];
       if (!texts.length) return json({ error: 'invalid_request' }, 400, cors);
@@ -629,7 +742,7 @@ export default {
 
     if (url.pathname === '/api/pool/remove' && request.method === 'POST') {
       const body = await readJsonBody(request);
-      const installId = String(body.installId ?? '');
+      const installId = readInstallId(request, url, body);
       if (!INSTALL_ID_RE.test(installId)) return json({ error: 'invalid_install_id' }, 400, cors);
       const all = body.all === true;
       const itemId = String(body.itemId ?? '');
@@ -649,20 +762,47 @@ export default {
   },
 
   /**
-   * cron(每小時整點):①先依無人值守規則把池裡的一筆 materialize 成 pending 佇列項目
-   * ②掃描到期項目依 platform 代發(單項失敗不影響其他項目)③末尾清掃過期舊項目。
+   * cron(每小時整點):⓪UTC 00:00 每日主動巡檢續約到期 token
+   * ①先依無人值守規則把池裡的一筆 materialize 成 pending 佇列項目
+   * ②掃描到期項目依 platform 代發(永久性失敗立即轉 failed 並發送選配告警;暫時性失敗指數退避)
+   * ③末尾清掃過期舊項目。
    */
-  async scheduled(_event: ScheduledEventLike, env: Env): Promise<void> {
-    const now = Date.now();
+  async scheduled(event: ScheduledEventLike, env: Env): Promise<void> {
+    const now =
+      typeof event?.scheduledTime === 'number' && Number.isFinite(event.scheduledTime) && event.scheduledTime > 0
+        ? event.scheduledTime
+        : Date.now();
+
+    // 每日 UTC 00:00(台北 08:00)主動續約即將到期的 Threads/LinkedIn token(每日僅增 2 次 KV list)
+    if (new Date(now).getUTCHours() === 0) {
+      await refreshExpiringTokens(env, now);
+    }
+
     // 先 materialize 再掃到期:產出的項目 publishAt <= now,同一輪就會被發出去
     await materializeRules(env, now);
     const items = await listQueueItems(env.QUEUE, QUEUE_PREFIX);
     const due = items.filter((i) => isDue(i, now));
+
+    const recordFailure = async (item: QueueItem, error: string, permanent?: boolean) => {
+      const failed = applyFailure(item, error, now, permanent === undefined ? undefined : { permanent });
+      await saveQueueItem(env.QUEUE, failed);
+      if (failed.status === 'failed') {
+        await notifyPublishFailed({
+          webhookUrl: env.ALERT_WEBHOOK_URL,
+          platform: failed.platform,
+          itemId: failed.id,
+          attempts: failed.attempts,
+          error: failed.lastError ?? error,
+          failedAt: now,
+        });
+      }
+    };
+
     for (const item of due) {
       try {
         if (item.platform === 'facebook') {
           // FB page token 不隨時間過期(無刷新邏輯);系統工作人員模式用 worker secret,
-          // OAuth 模式讀 KV——失效由發佈失敗的退避重試反映
+          // OAuth 模式讀 KV——失效由發佈失敗反映
           let pageId: string;
           let accessToken: string;
           if (facebookSystemUserMode(env)) {
@@ -671,7 +811,7 @@ export default {
           } else {
             const token = await loadFacebookToken(env.QUEUE, item.installId, env.TOKEN_ENCRYPTION_KEY);
             if (!token) {
-              await saveQueueItem(env.QUEUE, applyFailure(item, 'not_connected', now));
+              await recordFailure(item, 'not_connected', true);
               continue;
             }
             pageId = token.pageId;
@@ -682,61 +822,33 @@ export default {
           continue;
         }
         if (item.platform === 'linkedin') {
-          const token = await loadLinkedInToken(env.QUEUE, item.installId, env.TOKEN_ENCRYPTION_KEY);
+          const token = await resolveLinkedInToken(env, item.installId, now);
           if (!token) {
-            await saveQueueItem(env.QUEUE, applyFailure(item, 'not_connected', now));
+            await recordFailure(item, 'not_connected', true);
             continue;
-          }
-          let accessToken = token.accessToken;
-          if (needsLinkedInRefresh(token, now)) {
-            // 盡力刷新:程式化 refresh token 僅部分 App 有——無則沿用舊 token,失敗由退避反映
-            const refreshed = await refreshLinkedInToken({ refreshToken: token.refreshToken });
-            if (refreshed) {
-              accessToken = refreshed.accessToken;
-              await saveLinkedInToken(
-                env.QUEUE,
-                item.installId,
-                {
-                  ...token,
-                  accessToken,
-                  refreshToken: refreshed.refreshToken || token.refreshToken,
-                  expiresAt: refreshed.expiresIn > 0 ? now + refreshed.expiresIn * 1000 : 0,
-                  refreshExpiresAt: refreshed.refreshExpiresIn > 0 ? now + refreshed.refreshExpiresIn * 1000 : 0,
-                },
-                env.TOKEN_ENCRYPTION_KEY,
-              );
-            }
           }
           const outcome = await publishLinkedInText({
             memberId: token.memberId,
             text: item.text,
-            accessToken,
+            accessToken: token.accessToken,
           });
           await saveQueueItem(env.QUEUE, applySuccess(item, outcome.id));
           continue;
         }
-        const token = await loadThreadsToken(env.QUEUE, item.installId, env.TOKEN_ENCRYPTION_KEY);
+        const token = await resolveThreadsToken(env, item.installId, now);
         if (!token) {
-          await saveQueueItem(env.QUEUE, applyFailure(item, 'not_connected', now));
+          await recordFailure(item, 'not_connected', true);
           continue;
         }
-        let accessToken = token.accessToken;
-        if (needsRefresh(token, now)) {
-          const refreshed = await refreshToken({
-            accessToken: token.accessToken,
-          });
-          accessToken = refreshed.accessToken;
-          await saveThreadsToken(
-            env.QUEUE,
-            item.installId,
-            { accessToken, userId: token.userId, expiresAt: refreshed.expiresIn > 0 ? now + refreshed.expiresIn * 1000 : 0 },
-            env.TOKEN_ENCRYPTION_KEY,
-          );
-        }
-        const outcome = await publishThreadsText({ userId: token.userId, text: item.text, accessToken });
+        const outcome = await publishThreadsText({
+          userId: token.userId,
+          text: item.text,
+          accessToken: token.accessToken,
+        });
         await saveQueueItem(env.QUEUE, applySuccess(item, outcome.id));
       } catch (err) {
-        await saveQueueItem(env.QUEUE, applyFailure(item, String(err), now));
+        const isPermanent = err instanceof TokenExpiredError ? true : undefined;
+        await recordFailure(item, String(err), isPermanent);
       }
     }
 

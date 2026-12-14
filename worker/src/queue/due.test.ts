@@ -4,6 +4,7 @@ import {
   applySuccess,
   backoffDelayMs,
   isDue,
+  isPermanentPublishError,
   isStale,
   parseQueueItem,
   parseQueueKey,
@@ -86,6 +87,25 @@ describe('退避與狀態轉移', () => {
     expect(done.status).toBe('done');
     expect(done.postId).toBe('post-1');
     expect(done.nextAttemptAt).toBeUndefined();
+  });
+
+  it('永久性錯誤(not_connected/token_expired/OAuth 190/字數超限)直接轉 failed,不白等 3 次重試', () => {
+    for (const msg of [
+      'not_connected',
+      'token_expired: refresh failed',
+      'threads api failed: {"error":{"code":190,"message":"Error validating access token"}}',
+      'linkedin posts failed: {"status":401,"code":"REVOKED_ACCESS_TOKEN"}',
+      'text exceeds 500 characters',
+    ]) {
+      expect(isPermanentPublishError(msg)).toBe(true);
+      const res = applyFailure(item(), msg, NOW);
+      expect(res.status).toBe('failed');
+      expect(res.attempts).toBe(1);
+      expect(res.nextAttemptAt).toBeUndefined();
+    }
+    // 暫時性 5xx / 網路錯維持重試退避
+    expect(isPermanentPublishError('threads api failed: 503 service unavailable')).toBe(false);
+    expect(applyFailure(item(), 'threads api failed: 503', NOW).status).toBe('pending');
   });
 
   describe('isStale(風險 8 舊項目清掃)', () => {

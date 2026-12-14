@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useFacebookProxy } from './useFacebookProxy';
 import {
   checkFacebookStatus,
+  disconnectFacebook,
   publishFacebookNow,
   scheduleFacebookPost,
 } from '../services/backend/client';
@@ -17,6 +18,7 @@ vi.mock('../services/backend/config', () => ({
 vi.mock('../services/backend/client', () => ({
   facebookAuthStartUrl: (base: string, install: string) => `${base}/auth/facebook/start?install=${install}`,
   checkFacebookStatus: vi.fn(),
+  disconnectFacebook: vi.fn(),
   publishFacebookNow: vi.fn(),
   scheduleFacebookPost: vi.fn(),
 }));
@@ -139,5 +141,23 @@ describe('useFacebookProxy(2026-09-30,鏡像 useThreadsProxy)', () => {
         data: { itemId: 'q1' },
       });
     });
+  });
+
+  it('disconnect 成功時切回 disconnected 並清空 pageName;status 同步記錄 mode', async () => {
+    vi.mocked(checkFacebookStatus).mockResolvedValue({
+      ok: true,
+      data: { connected: true, pageName: '我的粉專', mode: 'oauth' },
+    });
+    vi.mocked(disconnectFacebook).mockResolvedValue({ ok: true, data: { ok: true } });
+    const { result } = renderHook(() => useFacebookProxy());
+    await act(async () => {});
+    expect(result.current.mode).toBe('oauth');
+    expect(result.current.pageName).toBe('我的粉專');
+
+    await act(async () => {
+      await expect(result.current.disconnect()).resolves.toEqual({ ok: true, data: { ok: true } });
+    });
+    expect(result.current.status).toBe('disconnected');
+    expect(result.current.pageName).toBeNull();
   });
 });

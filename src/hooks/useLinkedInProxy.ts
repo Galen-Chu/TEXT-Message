@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   checkLinkedInStatus,
+  disconnectLinkedIn,
   linkedinAuthStartUrl,
   publishLinkedInNow,
   scheduleLinkedInPost,
@@ -26,6 +27,8 @@ export interface UseLinkedInProxyResult {
   authReturn: LinkedInAuthReturn;
   refresh: () => Promise<void>;
   connect: () => void;
+  /** 主動撤銷並清除 worker KV 中保存的加密 token。 */
+  disconnect: () => Promise<BackendResult<{ ok: boolean }>>;
   /** 回傳 null = 連點被同步鎖忽略(呼叫端靜默返回,不視為錯誤)。 */
   publish: (text: string) => Promise<BackendResult<{ id: string }> | null>;
   schedule: (text: string, publishAt: number) => Promise<BackendResult<{ itemId: string }> | null>;
@@ -103,6 +106,17 @@ export function useLinkedInProxy(): UseLinkedInProxyResult {
     window.open(linkedinAuthStartUrl(BACKEND_API_BASE, installId), '_blank');
   }, [installId]);
 
+  const disconnect = useCallback(async (): Promise<BackendResult<{ ok: boolean }>> => {
+    if (!BACKEND_ENABLED) return { ok: false, code: 'not_connected' };
+    const r = await disconnectLinkedIn({ base: BACKEND_API_BASE, installId });
+    if (r.ok) {
+      setStatus('disconnected');
+      setMemberName(null);
+      setAuthReturn(null);
+    }
+    return r;
+  }, [installId]);
+
   const publish = useCallback(
     async (text: string) => {
       if (busyRef.current) return null;
@@ -140,6 +154,7 @@ export function useLinkedInProxy(): UseLinkedInProxyResult {
     authReturn,
     refresh,
     connect,
+    disconnect,
     publish,
     schedule,
     busy,

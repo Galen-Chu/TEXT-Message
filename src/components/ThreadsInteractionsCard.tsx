@@ -14,6 +14,8 @@ export default function ThreadsInteractionsCard({ store }: { store: AppStore }) 
 
   const connected = p.status === 'connected';
   const scopeIssue = p.interactionsError === 'scope_required';
+  const expiredIssue = p.interactionsError === 'token_expired';
+  const authIssue = scopeIssue || expiredIssue;
 
   return (
     <div className="card" style={{ padding: 18, marginBottom: 20 }}>
@@ -53,7 +55,7 @@ export default function ThreadsInteractionsCard({ store }: { store: AppStore }) 
 
       <div className="t-meta" style={{ marginBottom: 12 }}>
         {COPY.desc}
-        {p.interactionsLoaded && !scopeIssue && p.interactionsScanned > 0 && (
+        {p.interactionsLoaded && !authIssue && p.interactionsScanned > 0 && (
           <> · {COPY.scannedNote(p.interactionsScanned)}</>
         )}
       </div>
@@ -65,8 +67,8 @@ export default function ThreadsInteractionsCard({ store }: { store: AppStore }) 
         >
           {COPY.notConnected}
         </div>
-      ) : scopeIssue ? (
-        // 權限不足是可行動的狀態,不混進通用錯誤:直接給出「重新連接」這個解法
+      ) : authIssue ? (
+        // 權限不足或授權過期都是可行動的狀態,不混進通用錯誤:直接給出「重新連接」這個解法
         <div style={{ padding: '12px 0', textAlign: 'center' }}>
           <div
             className="t-sub"
@@ -76,7 +78,7 @@ export default function ThreadsInteractionsCard({ store }: { store: AppStore }) 
               marginBottom: 10,
             }}
           >
-            {COPY.scopeRequired}
+            {expiredIssue ? COPY.tokenExpired : COPY.scopeRequired}
           </div>
           <button className="btn btn-primary" onClick={p.connect}>
             {COPY.reconnect}

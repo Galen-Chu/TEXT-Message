@@ -124,6 +124,40 @@ export async function loadLinkedInToken(
   }
 }
 
+/** 撤銷/清除 KV 內加密保存的平台 token(中斷連線端點用)。 */
+export async function deleteThreadsToken(kv: KvLike, installId: string): Promise<void> {
+  await kv.delete(tokenKey(installId));
+}
+
+export async function deleteFacebookToken(kv: KvLike, installId: string): Promise<void> {
+  await kv.delete(`${FB_TOKEN_PREFIX}${installId}`);
+}
+
+export async function deleteLinkedInToken(kv: KvLike, installId: string): Promise<void> {
+  await kv.delete(`${LI_TOKEN_PREFIX}${installId}`);
+}
+
+/** 列出某平台所有已保存 token 的 installId(供每日定期續約巡檢用)。 */
+export async function listTokenInstallIds(
+  kv: KvLike,
+  platform: 'threads' | 'linkedin',
+): Promise<string[]> {
+  const prefix = platform === 'linkedin' ? LI_TOKEN_PREFIX : TOKEN_PREFIX;
+  const ids: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await kv.list({ prefix, cursor });
+    for (const { name } of page.keys) {
+      if (name.startsWith(prefix)) {
+        const id = name.slice(prefix.length);
+        if (id) ids.push(id);
+      }
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return ids;
+}
+
 /**
  * 寫入佇列項目。**終局狀態(done/failed/cancelled)帶 `expirationTtl`**(風險 8,2026-12-07):
  * 已完成的項目只有「前端回填發文趨勢」一個用途,保留期過後留著只是讓 cron 每小時多讀一輪。

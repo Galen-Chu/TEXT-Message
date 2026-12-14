@@ -9,3 +9,10 @@ export const BACKEND_API_BASE: string = (import.meta.env.VITE_API_BASE ?? '')
   .replace(/\/+$/, '');
 
 export const BACKEND_ENABLED: boolean = BACKEND_API_BASE.length > 0;
+
+/**
+ * (選用)對應 worker secret `WORKER_API_KEY` 的 Bearer 憑證。
+ * 誠實標示:公開 GitHub Pages 的前端 bundle 內嵌值屬於「防匿名濫用/腳本誤打」門檻而非機密;
+ * 若需要真正不進前端的存取保護,請在 worker 層掛 Cloudflare Access 或私有託管。
+ */
+export const BACKEND_API_KEY: string = (import.meta.env.VITE_API_KEY ?? '').trim();

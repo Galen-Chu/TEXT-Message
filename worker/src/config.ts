@@ -35,6 +35,10 @@ export interface Env {
   FACEBOOK_PAGE_ID?: string;
   /** 32 bytes,hex(64 個十六進位字);用於 AES-GCM 加密 token 與 state 簽章。 */
   TOKEN_ENCRYPTION_KEY: string;
+  /** (選用)Worker API 存取密鑰(Authorization: Bearer);設定後所有 /api/* 皆須帶正確憑證。 */
+  WORKER_API_KEY?: string;
+  /** (選用)排程發佈終局失敗(status='failed')時的告警 Webhook URL(相容 Discord/Slack/通用 JSON;僅送非敏感中繼資料,絕不含貼文全文或 token)。 */
+  ALERT_WEBHOOK_URL?: string;
   /** 前端完整網址(含路徑),如 https://galen-chu.github.io/TEXT-Message/;CORS 白名單與 OAuth 回跳皆用它。 */
   FRONTEND_URL: string;
   QUEUE: KvLike;

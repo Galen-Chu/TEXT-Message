@@ -12,6 +12,7 @@
 import {
   ACCOUNTS_COPY,
   BACKEND_COPY,
+  BACKEND_ERROR_COPY,
   BACKEND_FB_COPY,
   BACKEND_LINKEDIN_COPY,
   YOUTUBE_COPY,
@@ -63,6 +64,7 @@ export default function AccountsCard({ store }: { store: AppStore }) {
       proxy: store.threadsProxy,
       copy: BACKEND_COPY,
       connectedHint: BACKEND_COPY.connectedHint,
+      canDisconnect: true,
     },
     {
       platform: 'fb' as PlatformKey,
@@ -70,6 +72,7 @@ export default function AccountsCard({ store }: { store: AppStore }) {
       proxy: store.facebookProxy,
       copy: BACKEND_FB_COPY,
       connectedHint: BACKEND_FB_COPY.connectedHint(store.facebookProxy.pageName),
+      canDisconnect: store.facebookProxy.mode !== 'system',
     },
     {
       platform: 'linkedin' as PlatformKey,
@@ -77,11 +80,13 @@ export default function AccountsCard({ store }: { store: AppStore }) {
       proxy: store.linkedinProxy,
       copy: BACKEND_LINKEDIN_COPY,
       connectedHint: BACKEND_LINKEDIN_COPY.connectedHint(store.linkedinProxy.memberName),
+      canDisconnect: true,
     },
   ];
 
   for (const p of proxies) {
     const state = proxyState(p.proxy.enabled, p.proxy.status);
+    const showDisconnect = state === 'connected' && p.canDisconnect;
     rows.push({
       platform: p.platform,
       label: p.label,
@@ -94,6 +99,15 @@ export default function AccountsCard({ store }: { store: AppStore }) {
             : p.copy.connectHint,
       connectLabel: state === 'connected' ? ACCOUNTS_COPY.reconnect : p.copy.connect,
       onConnect: state === 'semiauto' ? undefined : p.proxy.connect,
+      disconnectLabel: showDisconnect ? ACCOUNTS_COPY.disconnect : undefined,
+      onDisconnect: showDisconnect
+        ? () => {
+            void p.proxy.disconnect().then((r) => {
+              if (r.ok) store.showToast(ACCOUNTS_COPY.disconnectedToast(p.label));
+              else store.showToast(BACKEND_ERROR_COPY[r.code] ?? BACKEND_ERROR_COPY.unknown);
+            });
+          }
+        : undefined,
       onRefresh: state === 'semiauto' ? undefined : () => void p.proxy.refresh(),
     });
   }

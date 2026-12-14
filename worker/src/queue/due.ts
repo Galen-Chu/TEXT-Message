@@ -70,11 +70,52 @@ export function backoffDelayMs(attempts: number): number {
   return Math.min(BASE_BACKOFF_MS * 2 ** Math.max(0, attempts - 1), MAX_BACKOFF_MS);
 }
 
-/** 套用一次失敗:退避或(耗盡重試)轉 failed。 */
-export function applyFailure(item: QueueItem, error: string, now: number): QueueItem {
+/**
+ * 判定錯誤是否屬「永久性失敗」(重試不會成功:未連線、token 過期/撤銷、權限不足、貼文字數/格式不合規)。
+ * 永久性錯誤直接轉 failed 並提早通知,避免在每小時整點 cron 白等 3 小時才暴露問題。
+ */
+export function isPermanentPublishError(error: string): boolean {
+  const lower = error.toLowerCase();
+  if (
+    lower === 'not_connected' ||
+    lower.includes('token_expired') ||
+    lower.includes('invalid_text') ||
+    lower.includes('text is empty') ||
+    lower.includes('text exceeds')
+  ) {
+    return true;
+  }
+  // Meta / LinkedIn 常見憑證失效或權限拒絕訊號(OAuthException code 190 / HTTP 401 / REVOKED_ACCESS_TOKEN)
+  if (
+    lower.includes('revoked_access_token') ||
+    lower.includes('expired_access_token') ||
+    lower.includes('invalid oauth') ||
+    lower.includes('error validating access token') ||
+    /"code"\s*:\s*190\b/.test(error) ||
+    /"status"\s*:\s*401\b/.test(error)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** 套用一次失敗:永久性錯誤或耗盡重試 → 立即轉 failed;暫時性錯誤 → 指數退避。 */
+export function applyFailure(
+  item: QueueItem,
+  error: string,
+  now: number,
+  opts: { permanent?: boolean } = {},
+): QueueItem {
   const attempts = item.attempts + 1;
-  if (attempts >= MAX_ATTEMPTS) {
-    return { ...item, attempts, status: 'failed', lastError: error.slice(0, 200) };
+  const permanent = opts.permanent ?? isPermanentPublishError(error);
+  if (permanent || attempts >= MAX_ATTEMPTS) {
+    return {
+      ...item,
+      attempts,
+      status: 'failed',
+      lastError: error.slice(0, 200),
+      nextAttemptAt: undefined,
+    };
   }
   return {
     ...item,

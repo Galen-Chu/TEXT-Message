@@ -181,4 +181,17 @@ describe('materializeRules', () => {
     });
     await expect(materializeRules(env, NOW)).resolves.toBeUndefined();
   });
+
+  it('跨平台防呆:池內文章超過目標平台上限(如 600 字切到 Threads)→ 刪池並直接寫成 failed', async () => {
+    const { kv, store } = await setup({ platform: 'threads' }, ['字'.repeat(600), '下一篇正常']);
+    await materializeRules(envOf(kv), NOW);
+    const item = await loadQueueItem(kv, INSTALL, `rule-${TODAY}`);
+    expect(item?.status).toBe('failed');
+    expect(item?.attempts).toBe(1);
+    expect(item?.lastError).toContain('invalid_text');
+    // 已從池移出,不卡死下一篇
+    const pool = Object.keys(store).filter((k) => k.startsWith('pool:'));
+    expect(pool).toHaveLength(1);
+    expect(JSON.parse(store[pool[0]]).text).toBe('下一篇正常');
+  });
 });

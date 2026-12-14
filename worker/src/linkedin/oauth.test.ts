@@ -93,19 +93,26 @@ describe('refreshLinkedInToken(僅在有 refresh token 時嘗試)', () => {
     const fetcher: Fetcher = async () => {
       throw new Error('should not be called');
     };
-    expect(await refreshLinkedInToken({ refreshToken: '' }, fetcher)).toBeNull();
+    expect(
+      await refreshLinkedInToken({ refreshToken: '', clientId: 'li-app-1', clientSecret: 'sec' }, fetcher),
+    ).toBeNull();
   });
 
-  it('有 refresh token → grant_type=refresh_token;失敗丟錯', async () => {
+  it('有 refresh token → grant_type=refresh_token 且帶 client_id/client_secret(完整請求形狀)', async () => {
     const calls: string[] = [];
     const fetcher: Fetcher = async (url, init) => {
       calls.push(String(url));
       const body = new URLSearchParams(String(init?.body));
       expect(body.get('grant_type')).toBe('refresh_token');
       expect(body.get('refresh_token')).toBe('li-rt');
+      expect(body.get('client_id')).toBe('li-app-1');
+      expect(body.get('client_secret')).toBe('sec');
       return new Response(JSON.stringify({ access_token: 'li-at-2', expires_in: 5184000 }), { status: 200 });
     };
-    const r = await refreshLinkedInToken({ refreshToken: 'li-rt' }, fetcher);
+    const r = await refreshLinkedInToken(
+      { refreshToken: 'li-rt', clientId: 'li-app-1', clientSecret: 'sec' },
+      fetcher,
+    );
     expect(r?.accessToken).toBe('li-at-2');
     expect(calls[0]).toBe(LINKEDIN_TOKEN_URL);
   });

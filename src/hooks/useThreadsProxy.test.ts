@@ -5,6 +5,7 @@ import { useThreadsProxy } from './useThreadsProxy';
 import {
   cancelThreadsQueueItem,
   checkThreadsStatus,
+  disconnectThreads,
   fetchThreadsInteractions,
   listThreadsQueue,
   publishThreadsNow,
@@ -22,6 +23,7 @@ vi.mock('../services/backend/config', () => ({
 vi.mock('../services/backend/client', () => ({
   threadsAuthStartUrl: (base: string, install: string) => `${base}/auth/threads/start?install=${install}`,
   checkThreadsStatus: vi.fn(),
+  disconnectThreads: vi.fn(),
   publishThreadsNow: vi.fn(),
   scheduleThreadsPost: vi.fn(),
   listThreadsQueue: vi.fn(),
@@ -280,5 +282,30 @@ describe('useThreadsProxy 互動唯讀代讀', () => {
     });
     expect(result.current.interactions.map((i) => i.id)).toEqual(['new']);
     expect(result.current.interactionsScanned).toBe(2);
+  });
+
+  it('disconnect 成功時切為 disconnected 並清空互動狀態', async () => {
+    vi.mocked(checkThreadsStatus).mockResolvedValue({ ok: true, data: { connected: true } });
+    vi.mocked(fetchThreadsInteractions).mockResolvedValue({
+      ok: true,
+      data: { items: [reply('r1', 200)], scanned: 3 },
+    });
+    vi.mocked(disconnectThreads).mockResolvedValue({ ok: true, data: { ok: true } });
+
+    const { result } = renderHook(() => useThreadsProxy());
+    await act(async () => {});
+    await act(async () => {
+      await result.current.loadInteractions();
+    });
+    expect(result.current.status).toBe('connected');
+    expect(result.current.interactions).toHaveLength(1);
+
+    await act(async () => {
+      const r = await result.current.disconnect();
+      expect(r).toEqual({ ok: true, data: { ok: true } });
+    });
+    expect(result.current.status).toBe('disconnected');
+    expect(result.current.interactions).toEqual([]);
+    expect(result.current.interactionsLoaded).toBe(false);
   });
 });

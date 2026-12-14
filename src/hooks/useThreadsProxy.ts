@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   cancelThreadsQueueItem,
   checkThreadsStatus,
+  disconnectThreads,
   fetchThreadsInteractions,
   listThreadsQueue,
   publishThreadsNow,
@@ -33,6 +34,8 @@ export interface UseThreadsProxyResult {
   refresh: () => Promise<void>;
   /** 開新分頁進行 Meta 授權。 */
   connect: () => void;
+  /** 主動撤銷並清除 worker KV 中保存的加密 token。 */
+  disconnect: () => Promise<BackendResult<{ ok: boolean }>>;
   /** 回傳 null = 連點被同步鎖忽略(呼叫端靜默返回,不視為錯誤)。 */
   publish: (text: string) => Promise<BackendResult<{ id: string }> | null>;
   schedule: (text: string, publishAt: number) => Promise<BackendResult<{ itemId: string }> | null>;
@@ -46,7 +49,7 @@ export interface UseThreadsProxyResult {
   /** 本輪掃描的自己貼文篇數(UI 誠實標示讀取範圍)。 */
   interactionsScanned: number;
   interactionsLoading: boolean;
-  /** 最近一次讀取的錯誤碼;scope_required = 需重新連接以補唯讀權限。 */
+  /** 最近一次讀取的錯誤碼;scope_required / token_expired = 需重新連接。 */
   interactionsError: BackendErrorCode | null;
   /** 已讀取過至少一次(用來區分「沒有互動」與「還沒讀過」)。 */
   interactionsLoaded: boolean;
@@ -187,6 +190,20 @@ export function useThreadsProxy(): UseThreadsProxyResult {
   const [seenAt, setSeenAt] = useState(() => (BACKEND_ENABLED ? readSeenAt() : 0));
   const interactionsReqId = useRef(0);
 
+  const disconnect = useCallback(async (): Promise<BackendResult<{ ok: boolean }>> => {
+    if (!BACKEND_ENABLED) return { ok: false, code: 'not_connected' };
+    const r = await disconnectThreads({ base: BACKEND_API_BASE, installId });
+    if (r.ok) {
+      setStatus('disconnected');
+      setAuthReturn(null);
+      setInteractions([]);
+      setInteractionsScanned(0);
+      setInteractionsError(null);
+      setInteractionsLoaded(false);
+    }
+    return r;
+  }, [installId]);
+
   const loadInteractions = useCallback(async () => {
     if (!BACKEND_ENABLED) return;
     const id = ++interactionsReqId.current;
@@ -218,6 +235,7 @@ export function useThreadsProxy(): UseThreadsProxyResult {
     authReturn,
     refresh,
     connect,
+    disconnect,
     publish,
     schedule,
     busy,

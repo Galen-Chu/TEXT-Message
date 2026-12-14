@@ -3,12 +3,20 @@ import { QUEUE_TERMINAL_TTL_SECONDS, type KvLike } from '../config';
 import { aesEncrypt } from './crypto';
 import {
   addPoolItem,
+  deleteFacebookToken,
+  deleteLinkedInToken,
   deletePoolKey,
+  deleteThreadsToken,
   listPoolEntries,
   listRules,
+  listTokenInstallIds,
+  loadFacebookToken,
+  loadLinkedInToken,
   loadQueueItem,
   loadRule,
   loadThreadsToken,
+  saveFacebookToken,
+  saveLinkedInToken,
   saveQueueItem,
   saveRule,
   saveThreadsToken,
@@ -58,6 +66,30 @@ describe('threads token KV 讀寫', () => {
     expect(await loadThreadsToken(kv, 'install-12345678', KEY)).toBeNull();
     const bad = memKv({ 'token:threads:install-12345678': 'v1.not-a-valid-payload' });
     expect(await loadThreadsToken(bad, 'install-12345678', KEY)).toBeNull();
+  });
+
+  it('delete*Token 清除各平台 token;listTokenInstallIds 依平台列舉(含分頁)', async () => {
+    const { kv } = listableKv({}, 1);
+    await saveThreadsToken(kv, 'ins-a', { accessToken: 't1', userId: 'u1', expiresAt: 1 }, KEY);
+    await saveThreadsToken(kv, 'ins-b', { accessToken: 't2', userId: 'u2', expiresAt: 2 }, KEY);
+    await saveFacebookToken(kv, 'ins-a', { pageId: 'p1', pageName: 'P', accessToken: 'fb1' }, KEY);
+    await saveLinkedInToken(
+      kv,
+      'ins-c',
+      { accessToken: 'li1', memberId: 'm1', memberName: 'M', refreshToken: '', expiresAt: 1, refreshExpiresAt: 0 },
+      KEY,
+    );
+    expect(await listTokenInstallIds(kv, 'threads')).toEqual(['ins-a', 'ins-b']);
+    expect(await listTokenInstallIds(kv, 'linkedin')).toEqual(['ins-c']);
+
+    await deleteThreadsToken(kv, 'ins-a');
+    await deleteFacebookToken(kv, 'ins-a');
+    await deleteLinkedInToken(kv, 'ins-c');
+    expect(await loadThreadsToken(kv, 'ins-a', KEY)).toBeNull();
+    expect(await loadFacebookToken(kv, 'ins-a', KEY)).toBeNull();
+    expect(await loadLinkedInToken(kv, 'ins-c', KEY)).toBeNull();
+    expect(await listTokenInstallIds(kv, 'threads')).toEqual(['ins-b']);
+    expect(await listTokenInstallIds(kv, 'linkedin')).toEqual([]);
   });
 });
 

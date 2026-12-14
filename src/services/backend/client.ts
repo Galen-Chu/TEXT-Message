@@ -4,6 +4,8 @@
  * 資料邊界紅線:只送貼文內容與 installId,絕不送 emails/AI key。
  */
 
+import { BACKEND_API_KEY } from './config';
+
 export type BackendErrorCode =
   | 'network'
   | 'not_connected'
@@ -14,6 +16,12 @@ export type BackendErrorCode =
   | 'not_pending'
   | 'forbidden_origin'
   | 'publish_failed'
+  /** 代管 token 已過期且無法自動續約 → 需重新連接(2026-12-13)。 */
+  | 'token_expired'
+  /** 後端啟用 WORKER_API_KEY 但請求未帶或帶錯 Bearer 憑證(2026-12-13)。 */
+  | 'unauthorized'
+  /** FB 系統工作人員模式的 token 存於 worker secret,不可由前端 API 撤銷(2026-12-13)。 */
+  | 'system_mode_readonly'
   /** 代管 token 缺 threads_read_replies 等唯讀權限 → 需重新連接(2026-10-14)。 */
   | 'scope_required'
   /** 平台唯讀 API 讀取失敗(非權限問題)。 */
@@ -69,9 +77,9 @@ async function requestJson<T>(
   }
   if (!resp.ok) {
     const code = (body as { error?: string } | null)?.error;
-    // 注意既有行為:5xx 一律壓成 unknown,所以 worker 以 502 回的 publish_failed /
-    // read_failed 實際上到不了 UI(顯示通用錯誤)。scope_required 是 403,會如實傳到 UI
-    // ——這正是它刻意不用 5xx 的原因(使用者需要「去重新連接」這個具體指示)。
+    // 2026-12-13:優先辨識 worker 明確回傳的結構化 error code(包含 HTTP 502 的
+    // publish_failed / read_failed),不再被 5xx 統一壓成 unknown;非 JSON 的 5xx
+    // (如上游 502 HTML 或純文字)仍安全收斂為 unknown。
     const known: BackendErrorCode[] = [
       'not_connected',
       'invalid_text',
@@ -81,6 +89,9 @@ async function requestJson<T>(
       'not_pending',
       'forbidden_origin',
       'publish_failed',
+      'token_expired',
+      'unauthorized',
+      'system_mode_readonly',
       'scope_required',
       'read_failed',
       'pool_full',
@@ -88,16 +99,19 @@ async function requestJson<T>(
     ];
     return {
       ok: false,
-      code: resp.status >= 500 ? 'unknown' : known.includes(code as BackendErrorCode) ? (code as BackendErrorCode) : 'unknown',
+      code: known.includes(code as BackendErrorCode) ? (code as BackendErrorCode) : 'unknown',
     };
   }
   return { ok: true, data: body as T };
 }
 
-function jsonInit(method: 'GET' | 'POST', body?: unknown): RequestInit {
+function jsonInit(method: 'GET' | 'POST', body?: unknown, apiKey = BACKEND_API_KEY): RequestInit {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   return {
     method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
   };
 }
@@ -105,11 +119,25 @@ function jsonInit(method: 'GET' | 'POST', body?: unknown): RequestInit {
 export function checkThreadsStatus(opts: {
   base: string;
   installId: string;
+  apiKey?: string;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ connected: boolean }>> {
   return requestJson(
     `${opts.base}/api/threads/status?install=${encodeURIComponent(opts.installId)}`,
-    jsonInit('GET'),
+    jsonInit('GET', undefined, opts.apiKey),
+    opts.fetcher ?? fetch,
+  );
+}
+
+export function disconnectThreads(opts: {
+  base: string;
+  installId: string;
+  apiKey?: string;
+  fetcher?: Fetcher;
+}): Promise<BackendResult<{ ok: boolean }>> {
+  return requestJson(
+    `${opts.base}/api/threads/disconnect`,
+    jsonInit('POST', { installId: opts.installId }, opts.apiKey),
     opts.fetcher ?? fetch,
   );
 }
@@ -118,11 +146,12 @@ export function publishThreadsNow(opts: {
   base: string;
   installId: string;
   text: string;
+  apiKey?: string;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ id: string }>> {
   return requestJson(
     `${opts.base}/api/threads/publish`,
-    jsonInit('POST', { installId: opts.installId, text: opts.text }),
+    jsonInit('POST', { installId: opts.installId, text: opts.text }, opts.apiKey),
     opts.fetcher ?? fetch,
   );
 }
@@ -146,24 +175,39 @@ export interface ThreadsInteractionView {
 export function fetchThreadsInteractions(opts: {
   base: string;
   installId: string;
+  apiKey?: string;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ items: ThreadsInteractionView[]; scanned: number }>> {
   return requestJson(
     `${opts.base}/api/threads/interactions?install=${encodeURIComponent(opts.installId)}`,
-    jsonInit('GET'),
+    jsonInit('GET', undefined, opts.apiKey),
     opts.fetcher ?? fetch,
   );
 }
 
-/** FB 粉專狀態(2026-09-30):connected + pageName(未連線時 null)。 */
+/** FB 粉專狀態(2026-09-30):connected + pageName + mode(未連線時 pageName 為 null)。 */
 export function checkFacebookStatus(opts: {
   base: string;
   installId: string;
+  apiKey?: string;
   fetcher?: Fetcher;
-}): Promise<BackendResult<{ connected: boolean; pageName: string | null }>> {
+}): Promise<BackendResult<{ connected: boolean; pageName: string | null; mode?: 'system' | 'oauth' }>> {
   return requestJson(
     `${opts.base}/api/facebook/status?install=${encodeURIComponent(opts.installId)}`,
-    jsonInit('GET'),
+    jsonInit('GET', undefined, opts.apiKey),
+    opts.fetcher ?? fetch,
+  );
+}
+
+export function disconnectFacebook(opts: {
+  base: string;
+  installId: string;
+  apiKey?: string;
+  fetcher?: Fetcher;
+}): Promise<BackendResult<{ ok: boolean }>> {
+  return requestJson(
+    `${opts.base}/api/facebook/disconnect`,
+    jsonInit('POST', { installId: opts.installId }, opts.apiKey),
     opts.fetcher ?? fetch,
   );
 }
@@ -172,11 +216,12 @@ export function publishFacebookNow(opts: {
   base: string;
   installId: string;
   text: string;
+  apiKey?: string;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ id: string }>> {
   return requestJson(
     `${opts.base}/api/facebook/publish`,
-    jsonInit('POST', { installId: opts.installId, text: opts.text }),
+    jsonInit('POST', { installId: opts.installId, text: opts.text }, opts.apiKey),
     opts.fetcher ?? fetch,
   );
 }
@@ -186,11 +231,12 @@ export function scheduleThreadsPost(opts: {
   installId: string;
   text: string;
   publishAt: number;
+  apiKey?: string;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ itemId: string }>> {
   return requestJson(
     `${opts.base}/api/schedule`,
-    jsonInit('POST', { installId: opts.installId, text: opts.text, publishAt: opts.publishAt }),
+    jsonInit('POST', { installId: opts.installId, text: opts.text, publishAt: opts.publishAt }, opts.apiKey),
     opts.fetcher ?? fetch,
   );
 }
@@ -201,6 +247,7 @@ export function scheduleFacebookPost(opts: {
   installId: string;
   text: string;
   publishAt: number;
+  apiKey?: string;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ itemId: string }>> {
   return requestJson(
@@ -210,7 +257,7 @@ export function scheduleFacebookPost(opts: {
       text: opts.text,
       publishAt: opts.publishAt,
       platform: 'facebook',
-    }),
+    }, opts.apiKey),
     opts.fetcher ?? fetch,
   );
 }
@@ -223,11 +270,25 @@ export function linkedinAuthStartUrl(base: string, installId: string): string {
 export function checkLinkedInStatus(opts: {
   base: string;
   installId: string;
+  apiKey?: string;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ connected: boolean; memberName: string | null }>> {
   return requestJson(
     `${opts.base}/api/linkedin/status?install=${encodeURIComponent(opts.installId)}`,
-    jsonInit('GET'),
+    jsonInit('GET', undefined, opts.apiKey),
+    opts.fetcher ?? fetch,
+  );
+}
+
+export function disconnectLinkedIn(opts: {
+  base: string;
+  installId: string;
+  apiKey?: string;
+  fetcher?: Fetcher;
+}): Promise<BackendResult<{ ok: boolean }>> {
+  return requestJson(
+    `${opts.base}/api/linkedin/disconnect`,
+    jsonInit('POST', { installId: opts.installId }, opts.apiKey),
     opts.fetcher ?? fetch,
   );
 }
@@ -236,11 +297,12 @@ export function publishLinkedInNow(opts: {
   base: string;
   installId: string;
   text: string;
+  apiKey?: string;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ id: string }>> {
   return requestJson(
     `${opts.base}/api/linkedin/publish`,
-    jsonInit('POST', { installId: opts.installId, text: opts.text }),
+    jsonInit('POST', { installId: opts.installId, text: opts.text }, opts.apiKey),
     opts.fetcher ?? fetch,
   );
 }
@@ -250,6 +312,7 @@ export function scheduleLinkedInPost(opts: {
   installId: string;
   text: string;
   publishAt: number;
+  apiKey?: string;
   fetcher?: Fetcher;
 }): Promise<BackendResult<{ itemId: string }>> {
   return requestJson(
