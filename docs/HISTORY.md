@@ -128,3 +128,5 @@
 ②**Threads 24h 發佈額度預檢與顯示(P5)**:依串接紀律查證官方端點 `GET https://graph.threads.net/v1.0/{user-id}/threads_publishing_limit?fields=quota_usage,config`(沿用既有 `threads_basic`+`threads_content_publish`,不需重新授權),新增 `worker/src/threads/quota.ts` 與 `GET /api/threads/quota`(read-through 不寫 KV、`Cache-Control: no-store`,動態讀取 `config.quota_total` 缺省 250/86400);前端 `useThreadsProxy` 與編發器 Threads 發佈卡新增「查詢 24 小時額度」按下查詢按鈕(不自動輪詢燒額度)。
 ③619 測(+13:quota 6 / rule 1 / pool 1 / materialize 1 / worker 1 / client 2 / useThreadsProxy 1,零 `Errors:`)/對比度 32 項/字體稽核/建置(含 worker tsc)/E2E 14 全綠。**本批動了 `worker/`** → 併入 `docs/DEPLOYS.md` 第 10 列待部署(無新增必備 secrets、無新 KV namespace)。**待實機驗收**:①部署 worker 後探針 `GET /api/threads/quota` 應回 `400 invalid_install_id`、②編發器 Threads 分頁點「查詢 24 小時額度」應顯示 `已用 X / 250 篇`、③排程頁切換發佈平台應各自獨立顯示規則與內容池。
 
+**2026-12-13(同日續):三庫家族交接收件匣打通(配合聲管庫 V2;620 測/+1)。**`services/family/config.ts` 與 `handoff.ts` 將 `FamilyProduct` 擴為 `'text-message' | 'media-message' | 'voices-message'` 並補齊讀取端 `loadInbox`/`takeHandoff`(鏡像媒管庫);`useAppStore` 與文庫 `FamilyCard` 監聽 `storage`/`focus` 即時接收聲管庫 V2 送來的語音逐字稿/貼文草稿,可一鍵「套用到編發器」直接進入改寫/排程流程或「捨棄」(僅文字交接、音檔絕不跨庫;worker 零改動)。620 測/對比度 32 項/字體稽核/建置/E2E 14 全綠。
+
