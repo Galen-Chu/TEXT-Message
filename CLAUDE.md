@@ -17,7 +17,7 @@ npm run test:e2e   # Playwright E2E(serve dist;跑之前先 npm run build)
 - `src/hooks/useGmail.ts` — Gmail 連線狀態機(`disabled|disconnected|connecting|connected|error`)
 - `src/services/gmail/` — Gmail 模組:`gis`(OAuth token model)/`gmailApi`(REST)/`mime`(中文 MIME 解析)/`classify`(規則式分類)/`mapToEmail`/`config`/`errors`;皆純邏輯、DOM-free(node 環境可測)
 - `src/services/youtube/` — YouTube 上傳模組(階段二):`gis`(沿用 gmail 的 GIS script 載入、獨立 token client,僅 `youtube.upload` scope)/`uploadApi`(resumable 兩步上傳,XHR 進度)/`video`(metadata 組裝與發佈計畫,UTF-8 bytes 上限,純邏輯)/`config`/`errors`;`src/hooks/useYoutube.ts` 為連線狀態機(鏡像 useGmail)
-- `worker/` — 平台代發後端(階段三,Cloudflare Workers + KV,零額外依賴):`src/index.ts`(路由 + **每小時整點** cron:先物化無人值守規則、再掃到期發佈、末尾清掃過期終局項目)/`threads/`(OAuth 交換/刷新 + container 發佈 + `interactions.ts` 留言唯讀代讀,可注入 fetcher 測試)/`store/`(AES-GCM 加密 + KV 存取)/`queue/`(到期/退避純邏輯)/`pipeline/`(無人值守,架構 2 / P4:`rule.ts` 週期規則與本機時區純算術、`pool.ts` 內容池一筆一鍵 FIFO;皆純邏輯可測);部署手冊 `docs/BACKEND.md`(§11=無人值守);worker 有獨立 tsconfig,`npm run build` 會一併型別檢查
+- `worker/` — 平台代發後端(階段三,Cloudflare Workers + KV,零額外依賴):`src/index.ts`(路由 + 選配 `WORKER_API_KEY` Bearer 保護/FB 系統模式 `Origin` 防護/`/api/*/disconnect` 撤銷 + **每小時整點** cron:UTC 00:00 每日續約巡檢→物化無人值守規則→掃到期發佈→清掃過期終局項目)/`tokens.ts`(統一 Threads/LinkedIn 續約與過期判定)/`alerts/webhook.ts`(選配 `ALERT_WEBHOOK_URL` 終局失敗告警,僅送非敏感中繼資料)/`threads/`(OAuth 交換/刷新 + container 發佈 + `interactions.ts` 留言唯讀代讀,可注入 fetcher 測試)/`store/`(AES-GCM 加密/常數時間比較 + KV 存取)/`queue/`(到期/永久性錯誤分類/退避純邏輯)/`pipeline/`(無人值守,架構 2 / P4:`rule.ts` 週期規則與本機時區純算術、`pool.ts` 內容池一筆一鍵 FIFO;皆純邏輯可測);部署手冊 `docs/BACKEND.md`(§11=無人值守、§12=安全與穩態加固);worker 有獨立 tsconfig,`npm run build` 會一併型別檢查
 - `src/services/backend/` + `src/hooks/useThreadsProxy.ts` — 階段三前端串接:`config`(`VITE_API_BASE`,未設=disabled)/`client`(URL 組裝純函式+fetch 可注入,錯誤統一 BackendErrorCode)/`installId`(瀏覽器安裝識別碼,worker 以它對應保管 token);`interactionsSeen`(互動未讀判定,**只落地一個時間戳**);hook 管狀態機、OAuth 回跳偵測(`?threads=`)、雲端佇列與互動唯讀代讀(按下才讀,UI=`ThreadsInteractionsCard` 掛 Social 頁);`publishedBackfill`(P3a:佇列 done 項目回填發文趨勢,決定性 id 冪等);`src/hooks/useCloudPipeline.ts`(無人值守規則與內容池狀態機,鏡像 useThreadsProxy;`loadRule`/`loadPool` **回傳**資料——同一個 async 流程裡讀 state 會讀到舊值)
 - `src/services/drive/` + `src/hooks/useDrive.ts` — 雲端列 Drive(`docs/DRIVE-PLAN.md`):`config`(`VITE_DRIVE_CLIENT_ID`,缺時 fallback `VITE_GMAIL_CLIENT_ID`;未設=disabled)/`gis`(沿用 gmail GIS 載入,獨立 token client,僅 `drive.readonly`)/`driveApi`(files 搜尋+Docs 純文字匯出,fetch 可注入,純邏輯可測)/`errors`;hook 鏡像 useYoutube 連線狀態機(token 僅 useRef、401 靜默續約)
 - `src/services/family/` — 家族串接(U2–U4,2026-10-12):文管庫 ↔ 媒管庫(`Galen-Chu/MEDIA-Message`)。兩站同源(`galen-chu.github.io`,origin 不看路徑)→ 共用 localStorage,**零後端**;`config`(契約鍵/7 天陳舊判定/上限)/`handoff`(交接佇列,append 不覆蓋)/`feed`(排程摘要,只寫自己、只讀對方);UI=側欄常駐切換連結 + 文庫 `FamilyCard`。**不互讀對方內部鍵**(`text-message:v2` / `media-message:v1`),一律版本化 `family:*` 契約鍵;契約內只有文字與 metadata,**媒體檔/token/Gemini key/emails 絕不進入**。唯一例外:媒管庫唯讀 `text-message:gemini-key`(IA-D8,鍵名與純字串格式由 `rewrite.ts` 的測試釘住,**改動前須與媒管庫協調**)。契約定稿於媒管庫 `docs/IA-PLAN.md` §1/§3.2
@@ -59,9 +59,9 @@ npm run test:e2e   # Playwright E2E(serve dist;跑之前先 npm run build)
 
 > 📎 完整開發時間軸(2026-09-07 ~ 2026-12-13)在 `docs/HISTORY.md`;**新條目 append 到該檔,本節只留現況與下一步**。各計畫檔狀態見 `docs/README.md`。
 
-- **現況**:582 測/對比度 32 項/字體稽核/建置/E2E 14 全綠;最新一批=寫日記/貼便條頁內備份狀態列+立即備份+分頁隱藏時 flush(2026-12-12 深夜,含修掉「備份成功後 effect 自我重掛→每 30 秒無限備份」的既有缺陷)。worker 已上線(部署紀錄 `docs/DEPLOYS.md`)
-- **已上線主線**:Gmail 唯讀收件匣、Gemini BYOK、YouTube 上傳、Threads/FB 發佈(worker)、文庫雲端備份、雲端列 Drive、家族串接 U2–U4、寫日記 Diary、貼便條 Post、日記/便條匯出 Obsidian、自動發文管線 P1–P4(含架構 2 無人值守)
-- **候選(待維護者拍板)**:PIPELINE P5;DIARY P2 管線串接/P3 匯入/P4 二期;POST P2/P3(細節見各 `docs/*-PLAN.md`)
+- **現況**:606 測(+24)/對比度 32 項/字體稽核/建置/E2E 14 全綠;最新一批=Worker 安全與自動發文穩態加固(2026-12-13:選配 `WORKER_API_KEY` Bearer 保護、FB 系統模式強制 `Origin` 防護、`/api/{threads,facebook,linkedin}/disconnect` 撤銷端點與自媒體頁「中斷連線」鈕、統一立即發佈/互動/cron 的 Token 自動續約+每日 UTC 00:00 主動巡檢、LinkedIn 刷新補齊 `client_id`/`client_secret`、永久性錯誤立即轉 `failed`+選配 `ALERT_WEBHOOK_URL` 告警、前端不再把結構化 502 `publish_failed`/`read_failed` 壓成 `unknown`、跨平台內容池字數防呆)。worker 有累積待部署(見 `docs/DEPLOYS.md` 第 10 列待部署)
+- **已上線主線**:Gmail 唯讀收件匣、Gemini BYOK、YouTube 上傳、Threads/FB/LinkedIn 發佈(worker)、文庫雲端備份、雲端列 Drive、家族串接 U2–U4、寫日記 Diary、貼便條 Post、日記/便條匯出 Obsidian、自動發文管線 P1–P4(含架構 2 無人值守)
+- **候選(待維護者拍板)**:多平台無人值守規則 + PIPELINE P5(`threads_publishing_limit`);DIARY P2 管線串接/P3 匯入/P4 二期;POST P2/P3(細節見各 `docs/*-PLAN.md`)
 
 ### 架構決策點(2026-09-02 維護者決議;同日收尾歸檔)
 

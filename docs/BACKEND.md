@@ -6,10 +6,11 @@
 
 後端只做五件事:**OAuth 代管、token 加密保存、代發文、排程 cron、唯讀代讀**。
 
-- 只接收**排程貼文內容**(文字、預定時間)與平台 token(AES-GCM 加密後存 KV、可隨時 revoke)
+- 只接收**排程貼文內容**(文字、預定時間)與平台 token(AES-GCM 加密後存 KV、可隨時透過 `POST /api/*/disconnect` 撤銷清除)
 - **絕不接收** emails、Gemini API key 或其他前端資料
 - 排程佇列存在 KV(`queue:<installId>:<itemId>`;pending 無 TTL,**done/failed/cancelled 30 天 TTL**——`QUEUE_TERMINAL_TTL_SECONDS`,2026-12-07 PIPELINE-PLAN P3),token 存 `token:threads:<installId>`(加密、90 天 TTL)
 - **唯讀代讀(2026-10-14 新增,紅線修訂)**:worker 得以代管之 token 呼叫平台的**唯讀** API 取得互動資料(目前僅 Threads 留言,見 §10),**回應直接轉傳前端、不落地儲存**——不寫 KV、不記 log、`Cache-Control: no-store`。所以後端「存的東西」沒有變:仍只有加密 token 與排程佇列
+- **選配告警 Webhook(2026-12-13,見 §12)**:若設定 `ALERT_WEBHOOK_URL`,僅於排程項目進入終局 `failed` 時送出非敏感維運中繼資料(平台/itemId/嘗試次數/截斷錯誤摘要),**絕不送貼文全文、installId 原文或 token**
 - 文庫雲端備份另有零知識邊界(§9):worker 只存密文,連同步碼原文都不經手
 
 ## 1. 前置需求
@@ -106,10 +107,15 @@ cd worker && npx wrangler dev      # http://localhost:8787
 | GET | `/api/facebook/status?install=<id>` | 是否已連線 + 粉專名稱(不揭露 token) |
 | GET | `/api/threads/interactions?install=<id>` | 互動唯讀代讀(2026-10-14):掃最近 5 篇自己的貼文取收到的留言 → `{items, scanned}`;**不寫 KV**、`Cache-Control: no-store`;權限不足回 **403** `scope_required`(見 §10) |
 | GET | `/api/facebook/diag?install=<id>` | 系統工作人員模式限定:token 權限清單+粉專任務(維運排查用,見 §7.3) |
-| POST | `/api/threads/publish` | 立即代發 `{installId, text}` |
-| POST | `/api/facebook/publish` | FB 粉專立即發佈 `{installId, text}` |
-| POST | `/api/schedule` | 加入排程 `{installId, text, publishAt(ms), platform?}`(`platform`:`threads`(預設)/`facebook`;限未來 90 天內) |
-| GET | `/api/queue?install=<id>` | 檢視該安裝的佇列 |
+| POST | `/api/threads/publish` | 立即代發 `{installId, text}`(含到期前自動續約;已過期無法續約回 401 `token_expired`) |
+| POST | `/api/threads/disconnect` | 撤銷並清除 KV 內的加密 Threads token `{installId}`(2026-12-13) |
+| POST | `/api/facebook/publish` | FB 粉專立即發佈 `{installId, text}`(系統模式強制 `Origin` 或 `WORKER_API_KEY` 驗證) |
+| POST | `/api/facebook/disconnect` | 撤銷並清除 KV 內的加密 FB page token `{installId}`;系統模式回 409 `system_mode_readonly` |
+| GET | `/api/linkedin/status?install=<id>` | LinkedIn 是否已連線 + 會員名稱(不揭露 token) |
+| POST | `/api/linkedin/publish` | LinkedIn 個人檔案立即發佈 `{installId, text}`(含自動續約) |
+| POST | `/api/linkedin/disconnect` | 撤銷並清除 KV 內的加密 LinkedIn token `{installId}` |
+| POST | `/api/schedule` | 加入排程 `{installId, text, publishAt(ms), platform?}`(`platform`:`threads`(預設)/`facebook`/`linkedin`;限未來 90 天內) |
+| GET | `/api/queue?install=<id>` | 檢視該安裝的佇列(亦支援 `X-Install-Id` header) |
 | POST | `/api/library/save` | 文庫雲端備份:存瀏覽器加密之密文 `{codeId, data, iv, savedAt}`(方案 A,見 §9;worker 不解析內容) |
 | POST | `/api/library/load` | 取回密文 blob `{codeId}` → `{v, data, iv, savedAt}` |
 | POST | `/api/queue/cancel` | 取消未發佈項目 `{installId, itemId}` |
@@ -118,7 +124,7 @@ cd worker && npx wrangler dev      # http://localhost:8787
 | GET | `/api/pool?install=<id>` | 內容池 → `{items, size, limit}`;**FIFO**:`items[0]` 就是下次到點要發的那篇 |
 | POST | `/api/pool/add` | 補池 `{installId, texts[], platform?, source?}` → `{added, size, limit}`;池滿回 409 `pool_full`、單次超過 30 筆回 400 `too_many`;單筆超出平台字數上限會被跳過(故 `added` 可能小於 `texts.length`) |
 | POST | `/api/pool/remove` | 刪一筆或清空 `{installId, itemId}` / `{installId, all:true}` → `{removed, size}` |
-| cron | 每小時整點(`0 */1 * * *`,2026-09-08 維護者調整) | ①**先物化無人值守規則**(2026-12-09):到點的規則從池裡取第一筆、寫成當天的 `pending` 佇列項目(見 §11)②發佈到期項目(整點批次);失敗指數退避(60s→2m→4m,上限 3 次後標記 failed)③清掃過期終局項目(30 天 TTL 上線前的舊鍵)。**勿改回每分鐘**:KV 免費方案 list 上限 1,000 次/日,每分鐘掃描(1,440/日)會超額,隔夜排程將失敗;若需分鐘級精度改「佇列旗標鍵」設計 |
+| cron | 每小時整點(`0 */1 * * *`,2026-09-08 維護者調整) | ⓪**UTC 00:00 每日主動巡檢續約**即將到期的 Threads/LinkedIn token(每日僅增 2 次 KV list)①**物化無人值守規則**(2026-12-09):到點的規則從池取第一筆寫成當天 `pending` 佇列項目(跨平台字數超限直接標 `failed` 並移出池)②發佈到期項目(整點批次);暫時性失敗指數退避(60s→2m→4m,上限 3 次)、永久性失敗(未連線/token 過期/OAuth 190/字數超限)立即轉 `failed` 並觸發選配 `ALERT_WEBHOOK_URL` 告警③清掃過期終局項目(30 天 TTL 上線前的舊鍵)。**勿改回每分鐘**:KV 免費方案 list 上限 1,000 次/日,每分鐘掃描(1,440/日)會超額,隔夜排程將失敗;若需分鐘級精度改「佇列旗標鍵」設計 |
 
 ## 與前端對接(2026-09-03 前端串接已完成)
 
@@ -405,3 +411,38 @@ cron(每小時整點)
 3. 先按「補糧進池」把池填起來(需 Gemini 金鑰 + 已連線 Threads),確認池列表出現項目;
 4. 按「啟用無人值守」設定規則 → 規則摘要應顯示每日時間與「從隔天起算」;
 5. 驗收:隔天該時間過後的整點,排程頁「雲端佇列」應出現一筆 id 為 `rule-<日期>` 的項目並轉為 `done`,同時池少一筆。
+
+## 12. 安全與自動發文穩態加固(2026-12-13)
+
+本批針對個人品牌正式長期營運前的「存取控制、Token 續命、錯誤可觀測性與無人值守穩態」進行系統級加固,皆為**向後相容**(未設新選配 secret 時既有部署零中斷)。
+
+### 12.1 存取保護與主動撤銷
+
+| 項目 | 行為 | 備註 |
+| --- | --- | --- |
+| 選配 `WORKER_API_KEY` | 設定此 secret 後,所有 `/api/*` 皆須帶 `Authorization: Bearer <key>`(常數時間比較 `timingSafeEqualStr`),否則回 `401 unauthorized` | 前端可透過 `VITE_API_KEY`(CI secret `BACKEND_API_KEY`)注入。**誠實標示**:公開 GitHub Pages 的前端 bundle 內嵌值屬於「防匿名腳本濫用」門檻而非機密;真正機密保護請在 worker 前掛 Cloudflare Access 或私有託管 |
+| FB 系統模式 `Origin` 防線 | 未設 `WORKER_API_KEY` 且啟用 `facebookSystemUserMode` 時,`/api/facebook/publish`、`/api/facebook/diag`、以及 FB 的 `/api/schedule` / `/api/rule` **強制要求 `Origin` 等於 `FRONTEND_URL`** | 封住無 Origin 的匿名 `curl` 繞過 CORS 直接以系統工作人員 token 代發粉專 |
+| `X-Install-Id` header | `/api/*` 優先讀 `X-Install-Id` header,回溯相容 query `?install=` 與 JSON body `installId` | 便於 CLI / 未來前端避免將識別碼留在 URL 日誌 |
+| `POST /api/{threads,facebook,linkedin}/disconnect` | 清除 KV 中對應的加密 token(FB 系統模式回 `409 system_mode_readonly`,撤銷須至 Meta 商業組合後台) | 前端自媒體頁「平台帳號」卡已接上「中斷連線」鈕 |
+
+### 12.2 統一 Token 續約與每日主動巡檢
+
+- `worker/src/tokens.ts` 抽出 `resolveThreadsToken` 與 `resolveLinkedInToken`,讓**立即發佈**、**Threads 唯讀互動**與 **cron 排程**全部共用到期前 7 天自動續約邏輯,並補齊 `refreshLinkedInToken` 必帶的 `client_id` / `client_secret` 參數。
+- **韌性降級**:刷新暫時失敗時,若原 token 尚未過期(`expiresAt > now`)先沿用不中斷發佈;已明確過期且無法續約則拋 `TokenExpiredError`,即時端點回 `401 token_expired`(前端直接引導重新連接),cron 則標記為永久性失敗。
+- **每日主動巡檢**:`scheduled()` 於 **UTC 00:00**(台北 08:00)執行一次 `refreshExpiringTokens`,主動續約所有即將到期的 Threads / LinkedIn token(每日僅增 2 次 KV list,遠低於 1,000 次/日免費上限),防止無排程閒置滿 60 天時靜默過期。
+
+### 12.3 永久性錯誤分類、前端透傳與選配失敗告警
+
+- **永久性失敗立即終結(`worker/src/queue/due.ts`)**:`isPermanentPublishError` 辨識 `not_connected`、`token_expired`、OAuth code 190 / HTTP 401(`REVOKED_ACCESS_TOKEN` / `EXPIRED_ACCESS_TOKEN`)與字數超限,立即轉 `failed` 而不白等 3 小時重試;暫時性 5xx / 網路錯維持原本指數退避。
+- **跨平台內容池防呆**:`materializeRules` 從池取文後會先驗證目標平台字數上限(避免補池後切回字數較嚴的平台如 Threads);超限項目先刪池並直接寫成 `failed`(佇列可見、不卡死後續池項目)。
+- **前端結構化錯誤透傳**:`src/services/backend/client.ts` 改為優先辨識 worker 明確回傳的 JSON error code(含 HTTP 502 的 `publish_failed` / `read_failed`),非 JSON 5xx 仍安全收斂為 `unknown`。
+- **選配失敗告警 Webhook(`worker/src/alerts/webhook.ts`)**:
+  - 以 `npx wrangler secret put ALERT_WEBHOOK_URL` 設定 `https://` 網址(相容 Discord `content` 與 Slack/通用 `text`)。
+  - 只在佇列項目進入終局 `failed` 時送出(不因暫時性重試狂噴),且**僅含非敏感維運中繼資料**(平台、`itemId`、嘗試次數、截斷後錯誤摘要、UTC 時間戳),**絕不送貼文全文、installId 原文或 token**。
+
+### 12.4 啟用與驗收檢查表(維護者)
+
+1. `cd worker && npx wrangler deploy`(本批與 §11 P4 合併計入 `docs/DEPLOYS.md` 第 10 列;**無新增必備 secrets**)。
+2. 探針驗證:`curl -s -X POST https://<worker-domain>/api/threads/disconnect -H "Content-Type: application/json" -d '{}'` 應回 `400 {"error":"invalid_install_id"}`(部署前為 `404 not_found`)。
+3. 前端自媒體頁 →「🔗 平台帳號」→ 已連線的 OAuth 平台應出現「中斷連線」鈕,點擊後切為未連線並顯示 toast。
+4. (選配)若需背景排程失敗通知:`cd worker && npx wrangler secret put ALERT_WEBHOOK_URL` 貼上 Discord/Slack Webhook URL(僅接受 `https://`)。
