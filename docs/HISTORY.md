@@ -136,4 +136,7 @@
 ③**修法(只改測試檔)**:改用受控 promise 停在 `libraryLoad`,以 `waitFor(() => expect(libraryLoad).toHaveBeenCalled())` 等到衍生真的走完(**不等固定秒數**),再 `useFakeTimers()` 放行啟動比對 → 30 秒計時器確定排在 fake timers 底下 → 推 31 秒驗「不自動上傳」;最後切回真實計時器留 500 ms settle 空窗才做負向斷言。
 ④**mutation 實測(拿掉 `libraryStartup.newerAt !== null` 守門)**:補 settle 空窗**之前**,紅的是「下一支測試」(`expected 1 times, got 2 times`——前一支測試遺留的加密備份在下一支才 resolve);補之後才在本測試正確報 `not.toHaveBeenCalled` 紅。兩個教訓已蒸餾進 CLAUDE.md 地雷。
 ⑤**閘門**:620 測(零 `Errors:`)/對比度 32 項/字體稽核/建置 exit 0/E2E 14 全綠;另以 8 個 CPU busy-loop 壓測本機重跑 3 輪仍全綠——屬「本機快環境不重現」的已知類別,故靠結構修正而非重跑碰運氣。**維護者待辦**:#114 可在 Actions 介面 **Re-run failed jobs** 轉綠(或等下一次實質 push 一併驗證);`worker/` 第 10 列待部署不受本批影響。
+⑥**後續(同批收尾)**:#114 重跑轉綠、`f9025ff` push 後 run #115 全綠(step 8 `npm test` → step 16 `deploy-pages` 逐步確認,17–18 retry 為失敗才跑故 skipped),線上 bundle 內容字串探針照舊命中(hash 不變屬預期:本批只動測試檔)。
+
+**2026-12-17:worker 累積三批一次部署完成(P4 + P4b/P5 + 安全加固)。** 維護者執行 `cd worker && npx wrangler deploy`(wrangler 4.173.1 臨時安裝),Version ID `88374022-8f59-4512-a16d-0930120fa2a1`,cron 維持 `0 */1 * * *`;探針驗證 `GET /api/rule`、`GET /api/pool`、`POST /api/threads/disconnect`、`GET /api/threads/quota` 無 install 皆回 `400 invalid_install_id`(部署前為 `not_found`),`/health` 回三平台 `*Configured:true`。未新增必備 secret、未新增 KV namespace;選配 `WORKER_API_KEY`/`ALERT_WEBHOOK_URL` 未設定。紀錄與待實機驗收清單見 `docs/DEPLOYS.md` 第 10 列。
 

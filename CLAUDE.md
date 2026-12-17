@@ -55,11 +55,11 @@ npm run test:e2e   # Playwright E2E(serve dist;跑之前先 npm run build)
 - 字體規格稽核=`npm run test:typography`(`scripts/typography-audit.mjs`,2026-11-03:元件不得寫 inline 字級/字重/行高字面值、`index.css` 須引用 token、字重只四級;規格與例外見 `docs/UIUX.md` §六)
 - E2E 跑在 `npm run preview`(含 base 路徑);CI 環境為示範模式建置,不觸碰 Google 網路
 
-## 現況與下一步(2026-12-13)
+## 現況與下一步(2026-12-17)
 
 > 📎 完整開發時間軸(2026-09-07 ~ 2026-12-13)在 `docs/HISTORY.md`;**新條目 append 到該檔,本節只留現況與下一步**。各計畫檔狀態見 `docs/README.md`。
 
-- **現況**:620 測(+1)/對比度 32 項/字體稽核/建置/E2E 14 全綠;最新一批=三庫家族交接收件匣打通(配合聲管庫 V2:文庫 `FamilyCard` 即時接收聲管庫送來的語音講稿/草稿一鍵帶入編發器)+ 多平台無人值守規則/內容池分帳(P4b)+ Threads 24h 發佈額度唯讀查詢(P5)+ Worker 安全與自動發文穩態加固(2026-12-13)。worker 有累積待部署(見 `docs/DEPLOYS.md` 第 10 列待部署)
+- **現況**:620 測(+1)/對比度 32 項/字體稽核/建置/E2E 14 全綠;最新一批=三庫家族交接收件匣打通(配合聲管庫 V2:文庫 `FamilyCard` 即時接收聲管庫送來的語音講稿/草稿一鍵帶入編發器)+ 多平台無人值守規則/內容池分帳(P4b)+ Threads 24h 發佈額度唯讀查詢(P5)+ Worker 安全與自動發文穩態加固(2026-12-13)。**worker 累積三批已於 2026-12-17 部署完成**(`docs/DEPLOYS.md` 第 10 列,Version ID `88374022…`,探針 `/api/rule`、`/api/pool`、`/api/threads/disconnect`、`/api/threads/quota` 皆回 `invalid_install_id`)——目前**無待部署**;前端無人值守/額度/中斷連線待實機驗收(清單在第 10 列)
 - **已上線主線**:Gmail 唯讀收件匣、Gemini BYOK、YouTube 上傳、Threads/FB/LinkedIn 發佈(worker)、文庫雲端備份、雲端列 Drive、家族串接 U2–U4、寫日記 Diary、貼便條 Post、日記/便條匯出 Obsidian、自動發文管線 P1–P5(含多平台架構 2 無人值守與 Threads 額度查詢)
 - **候選(待維護者拍板)**:DIARY P2 管線串接/P3 匯入/P4 二期;POST P2/P3(細節見各 `docs/*-PLAN.md`)
 
